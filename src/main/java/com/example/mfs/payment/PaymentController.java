@@ -1,0 +1,88 @@
+package com.example.mfs.payment;
+
+import java.util.List;
+import java.util.UUID;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+import com.example.mfs.common.ApiException;
+import com.example.mfs.ledger.Account;
+import com.example.mfs.ledger.AccountRepository;
+import com.example.mfs.payment.PaymentDtos.CashInRequest;
+import com.example.mfs.payment.PaymentDtos.P2mRequest;
+import com.example.mfs.payment.PaymentDtos.P2pRequest;
+import com.example.mfs.payment.PaymentDtos.PaymentResponse;
+import com.example.mfs.payment.PaymentDtos.RefundRequest;
+import jakarta.validation.Valid;
+
+@RestController
+@RequestMapping("/api/v1")
+public class PaymentController {
+
+    private static final String IDEMPOTENCY_KEY = "Idempotency-Key";
+
+    private final PaymentService payments;
+    private final AccountRepository accounts;
+    private final JdbcClient jdbc;
+
+    public PaymentController(PaymentService payments, AccountRepository accounts, JdbcClient jdbc) {
+        this.payments = payments;
+        this.accounts = accounts;
+        this.jdbc = jdbc;
+    }
+
+    @PostMapping("/payments/p2p")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PaymentResponse p2p(@RequestHeader(IDEMPOTENCY_KEY) String key, @Valid @RequestBody P2pRequest req) {
+        return payments.p2p(key, req);
+    }
+
+    @PostMapping("/payments/p2m")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PaymentResponse p2m(@RequestHeader(IDEMPOTENCY_KEY) String key, @Valid @RequestBody P2mRequest req) {
+        return payments.p2m(key, req);
+    }
+
+    @PostMapping("/merchants/{merchantId}/refunds")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PaymentResponse refund(@RequestHeader(IDEMPOTENCY_KEY) String key, @PathVariable long merchantId,
+                                  @Valid @RequestBody RefundRequest req) {
+        return payments.refund(key, merchantId, req);
+    }
+
+    @PostMapping("/admin/cash-in")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PaymentResponse cashIn(@RequestHeader(IDEMPOTENCY_KEY) String key, @Valid @RequestBody CashInRequest req) {
+        return payments.cashIn(key, req);
+    }
+
+    @GetMapping("/accounts/{accountId}")
+    public Account account(@PathVariable long accountId) {
+        return accounts.findById(accountId)
+                .orElseThrow(() -> ApiException.notFound("ACCOUNT_NOT_FOUND", "Unknown account"));
+    }
+
+    public record StatementLine(long entryId, String sourceType, UUID sourceId, String direction,
+                                java.math.BigDecimal amount, java.math.BigDecimal balanceAfter,
+                                java.time.OffsetDateTime createdAt) {
+    }
+
+    @GetMapping("/accounts/{accountId}/entries")
+    public List<StatementLine> entries(@PathVariable long accountId) {
+        return jdbc.sql("""
+                        SELECT id, source_type, source_id, direction, amount, balance_after, created_at
+                          FROM ledger_entries WHERE account_id = :a ORDER BY created_at DESC, id DESC LIMIT 100""")
+                .param("a", accountId)
+                .query((rs, i) -> new StatementLine(rs.getLong(1), rs.getString(2), rs.getObject(3, UUID.class), rs.getString(4),
+                        rs.getBigDecimal(5), rs.getBigDecimal(6), rs.getObject(7, java.time.OffsetDateTime.class)))
+                .list();
+    }
+}

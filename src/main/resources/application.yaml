@@ -1,0 +1,49 @@
+spring:
+  application:
+    name: mfs
+
+  datasource:
+    url: jdbc:postgresql://localhost:5435/mfs_db
+    username: postgres
+    password: pass_1234
+    driver-class-name: org.postgresql.Driver
+
+  # Data access is plain JDBC (JdbcClient); JPA is kept for future read models only.
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: true
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+mfs:
+  # Business-day boundaries for T+n settlement are computed in this zone.
+  zone: Asia/Dhaka
+  currency: BDT
+  scheduling:
+    enabled: true
+  settlement:
+    # cutoff_at = now() - safety-lag, so in-flight transactions aren't raced.
+    safety-lag: 60s
+    cron: "0 30 2 * * *"         # 02:30 every day, zone above
+    # Merchants settled concurrently. Each worker holds one DB connection for its
+    # merchant's transaction, so keep this below the connection pool size (Hikari default 10).
+    parallelism: 4
+  payout:
+    poll-delay: 30s
+    batch-size: 50
+    max-attempts: 5
+    retry-backoff: 5m
+    sent-timeout: 10m            # SENT longer than this => ask the bank for status
+    stub-mode: CONFIRMED         # stub bank: CONFIRMED | REJECTED | PENDING
+  maintenance:
+    # Daily (UTC) partitions of transactions / ledger_entries created ahead of time.
+    partition-days-ahead: 7
+    cron: "0 15 0 * * *"

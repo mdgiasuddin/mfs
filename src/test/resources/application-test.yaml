@@ -1,0 +1,13 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5435/mfs_test
+  flyway:
+    clean-disabled: false
+mfs:
+  scheduling:
+    enabled: false
+  settlement:
+    safety-lag: 0s
+  payout:
+    max-attempts: 2
+    retry-backoff: 0s
