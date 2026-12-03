@@ -14,7 +14,7 @@ import com.example.mfs.payout.PayoutService;
 import com.example.mfs.settlement.data.Breakdown;
 import com.example.mfs.settlement.data.BucketTotal;
 import com.example.mfs.settlement.data.FeeRule;
-import com.example.mfs.settlement.data.Outcome;
+import com.example.mfs.settlement.data.MerchantOutcome;
 import com.example.mfs.settlement.data.SettlementRun;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -136,11 +136,11 @@ public class MerchantSettler {
         return boundary.isBefore(run.cutoffAt()) ? boundary : run.cutoffAt();
     }
 
-    public Outcome settle(SettlementRun run, long merchantId) {
+    public MerchantOutcome settle(SettlementRun run, long merchantId) {
         return transactionTemplate.execute(_ -> doSettle(run, merchantId));
     }
 
-    private Outcome doSettle(SettlementRun run, long merchantId) {
+    private MerchantOutcome doSettle(SettlementRun run, long merchantId) {
         Merchant merchant = merchantRepository.findById(merchantId)
                 .orElseThrow(() -> new IllegalStateException("Unknown merchant " + merchantId));
         OffsetDateTime cutoff = merchantCutoff(run, merchant);
@@ -156,7 +156,7 @@ public class MerchantSettler {
         Optional<UUID> existing = jdbc.sql("SELECT id FROM merchant_settlements WHERE merchant_id = :m AND settlement_date = :d")
                 .param("m", merchantId).param("d", run.settlementDate()).query(UUID.class).optional();
         if (existing.isPresent()) {
-            return new Outcome(ALREADY_SETTLED, existing.get(), null, null);
+            return new MerchantOutcome(ALREADY_SETTLED, existing.get(), null, null);
         }
 
         // b. Where the last range ended. Rows after it were either newer than its cutoff or
@@ -201,7 +201,7 @@ public class MerchantSettler {
                     + " but transactions after ledger_seq " + fromSeq + " net to " + unsettled);
         }
         if (toSeq == fromSeq) {
-            return new Outcome(NOTHING_TO_SETTLE, null, null, null);
+            return new MerchantOutcome(NOTHING_TO_SETTLE, null, null, null);
         }
 
         // f. Fees on the due rows.
@@ -215,17 +215,17 @@ public class MerchantSettler {
         UUID msId = uuidV7Generator.nextId();
         if (b.negative()) {
             if (!insertSettlement(msId, run, merchantId, t, b, rule, fromSeq, toSeq, cutoff, scanFrom, "HELD")) {
-                return new Outcome(ALREADY_SETTLED, null, null, null);
+                return new MerchantOutcome(ALREADY_SETTLED, null, null, null);
             }
             outboxRepository.append("SETTLEMENT", msId, "SETTLEMENT_HELD", Map.of(
                     "settlementId", msId, "merchantId", merchantId, "settlementDate", run.settlementDate().toString(),
                     "netAmount", b.net()));
-            return new Outcome(HELD, msId, b, null);
+            return new MerchantOutcome(HELD, msId, b, null);
         }
 
         // h. Record the range.
         if (!insertSettlement(msId, run, merchantId, t, b, rule, fromSeq, toSeq, cutoff, scanFrom, "POSTED")) {
-            return new Outcome(ALREADY_SETTLED, null, null, null);
+            return new MerchantOutcome(ALREADY_SETTLED, null, null, null);
         }
 
         // i. Ledger: drain buckets -> available / fee / tax / reserve.
@@ -260,7 +260,7 @@ public class MerchantSettler {
                 Map.entry("grossAmount", b.gross()), Map.entry("refundAmount", b.refund()),
                 Map.entry("feeAmount", b.fee()), Map.entry("taxAmount", b.tax()),
                 Map.entry("reserveAmount", b.reserve()), Map.entry("netAmount", b.net())));
-        return new Outcome(POSTED, msId, b, payoutId);
+        return new MerchantOutcome(POSTED, msId, b, payoutId);
     }
 
     private static BucketTotal bucketTotal(ResultSet rs) throws SQLException {

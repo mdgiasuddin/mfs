@@ -5,10 +5,12 @@ import com.example.mfs.common.UuidV7Generator;
 import com.example.mfs.config.MfsProperties;
 import com.example.mfs.ledger.AccountRepository;
 import com.example.mfs.ledger.LedgerService;
-import com.example.mfs.ledger.data.AccountType;
 import com.example.mfs.ledger.data.Leg;
 import com.example.mfs.outbox.OutboxRepository;
+import com.example.mfs.settlement.data.AgentCursor;
 import com.example.mfs.settlement.data.AgentOutcome;
+import com.example.mfs.settlement.data.AgentTotal;
+import com.example.mfs.settlement.data.Locked;
 import com.example.mfs.settlement.data.SettlementRun;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -21,9 +23,14 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import static com.example.mfs.ledger.LedgerService.SRC_SETTLEMENT;
+import static com.example.mfs.ledger.data.AccountType.AGENT_FEE_PENDING;
+import static com.example.mfs.ledger.data.AccountType.AGENT_WALLET;
+import static com.example.mfs.ledger.data.AccountType.FEE_REVENUE;
 import static com.example.mfs.settlement.data.Result.ALREADY_SETTLED;
 import static com.example.mfs.settlement.data.Result.NOTHING_TO_SETTLE;
 import static com.example.mfs.settlement.data.Result.POSTED;
+import static java.math.BigDecimal.ZERO;
 
 /**
  * Distributes one agent's cash-out charges for one run, in one DB transaction:
@@ -46,15 +53,6 @@ public class AgentSettler {
     private static final String SETTLEABLE = """
             agent_id = :a AND txn_type = 'CASH_OUT' AND status IN ('SUCCESS', 'REVERSED')
                AND ledger_seq > :from AND id >= uuidv7_floor(:scan)""";
-
-    private record Locked(long id, String type, BigDecimal balance) {
-    }
-
-    private record Cursor(long toSeq, OffsetDateTime cutoffAt) {
-    }
-
-    private record Totals(boolean due, long rows, BigDecimal amount, BigDecimal charge, BigDecimal commission) {
-    }
 
     private final TransactionTemplate transactionTemplate;
     private final JdbcClient jdbc;
@@ -99,9 +97,9 @@ public class AgentSettler {
                          ORDER BY id FOR UPDATE""")
                 .param("a", agentId).param("cur", cur)
                 .query((rs, _) -> new Locked(rs.getLong(1), rs.getString(2), rs.getBigDecimal(3))).list();
-        Locked pending = locked.stream().filter(l -> AccountType.AGENT_FEE_PENDING.equals(l.type())).findFirst()
+        Locked pending = locked.stream().filter(l -> AGENT_FEE_PENDING.equals(l.type())).findFirst()
                 .orElseThrow(() -> new IllegalStateException("Agent " + agentId + " has no AGENT_FEE_PENDING account"));
-        Locked wallet = locked.stream().filter(l -> AccountType.AGENT_WALLET.equals(l.type())).findFirst()
+        Locked wallet = locked.stream().filter(l -> AGENT_WALLET.equals(l.type())).findFirst()
                 .orElseThrow(() -> new IllegalStateException("Agent " + agentId + " has no AGENT_WALLET account"));
 
         Optional<UUID> existing = jdbc.sql("SELECT id FROM agent_settlements WHERE agent_id = :a AND settlement_date = :d")
@@ -111,13 +109,13 @@ public class AgentSettler {
         }
 
         // b. Where the last range ended; its cutoff minus a day bounds the ids still to read.
-        Optional<Cursor> last = jdbc.sql("""
+        Optional<AgentCursor> last = jdbc.sql("""
                         SELECT to_seq, cutoff_at FROM agent_settlements
                          WHERE agent_id = :a ORDER BY to_seq DESC LIMIT 1""")
                 .param("a", agentId)
-                .query((rs, _) -> new Cursor(rs.getLong(1), Sql.odt(rs, "cutoff_at"))).optional();
-        long fromSeq = last.map(Cursor::toSeq).orElse(0L);
-        OffsetDateTime scanFrom = last.map(Cursor::cutoffAt)
+                .query((rs, _) -> new AgentCursor(rs.getLong(1), Sql.odt(rs, "cutoff_at"))).optional();
+        long fromSeq = last.map(AgentCursor::toSeq).orElse(0L);
+        OffsetDateTime scanFrom = last.map(AgentCursor::cutoffAt)
                 .orElseGet(() -> jdbc.sql("SELECT created_at FROM agents WHERE id = :a").param("a", agentId)
                         .query(OffsetDateTime.class).single())
                 .minusDays(1);
@@ -129,16 +127,16 @@ public class AgentSettler {
                 .query(Long.class).single();
 
         // d. Everything after fromSeq, split into due (<= toSeq) and not yet due.
-        List<Totals> all = jdbc.sql("SELECT ledger_seq <= :to AS due, COUNT(*), COALESCE(SUM(amount), 0),"
+        List<AgentTotal> all = jdbc.sql("SELECT ledger_seq <= :to AS due, COUNT(*), COALESCE(SUM(amount), 0),"
                         + " COALESCE(SUM(fee_amount), 0), COALESCE(SUM(agent_commission), 0)"
                         + " FROM transactions WHERE " + SETTLEABLE + " GROUP BY 1")
                 .param("a", agentId).param("from", fromSeq).param("scan", scanFrom).param("to", toSeq)
-                .query((rs, _) -> new Totals(rs.getBoolean(1), rs.getLong(2), rs.getBigDecimal(3),
+                .query((rs, _) -> new AgentTotal(rs.getBoolean(1), rs.getLong(2), rs.getBigDecimal(3),
                         rs.getBigDecimal(4), rs.getBigDecimal(5)))
                 .list();
 
         // e. Self-check under the lock.
-        BigDecimal unsettled = all.stream().map(Totals::charge).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal unsettled = all.stream().map(AgentTotal::charge).reduce(ZERO, BigDecimal::add);
         if (unsettled.compareTo(pending.balance()) != 0) {
             throw new IllegalStateException("Agent " + agentId + ": AGENT_FEE_PENDING holds " + pending.balance()
                     + " but cash-outs after ledger_seq " + fromSeq + " charged " + unsettled);
@@ -147,7 +145,7 @@ public class AgentSettler {
             return AgentOutcome.of(NOTHING_TO_SETTLE);
         }
 
-        Totals due = all.stream().filter(Totals::due).findFirst().orElseThrow();
+        AgentTotal due = all.stream().filter(AgentTotal::due).findFirst().orElseThrow();
         BigDecimal system = due.charge().subtract(due.commission());
 
         // f. Record the range.
@@ -168,10 +166,10 @@ public class AgentSettler {
 
         // g. Ledger: pending -> agent commission + system revenue. All zero if every cash-out was free.
         if (due.charge().signum() > 0) {
-            ledgerService.post(LedgerService.SRC_SETTLEMENT, asId, null, List.of(
+            ledgerService.post(SRC_SETTLEMENT, asId, null, List.of(
                     Leg.debit(pending.id(), due.charge()),
                     Leg.credit(wallet.id(), due.commission()),
-                    Leg.credit(accountRepository.systemBucket(AccountType.FEE_REVENUE, cur, agentId), system)));
+                    Leg.credit(accountRepository.systemBucket(FEE_REVENUE, cur, agentId), system)));
         }
 
         // h. Event.
