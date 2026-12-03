@@ -1,14 +1,14 @@
 package com.example.mfs;
 
 import com.example.mfs.common.UuidV7Generator;
-import com.example.mfs.onboarding.OnboardingDtos.CustomerResponse;
-import com.example.mfs.onboarding.OnboardingDtos.MerchantResponse;
-import com.example.mfs.payment.PaymentDtos.P2mRequest;
-import com.example.mfs.payment.PaymentDtos.PaymentResponse;
-import com.example.mfs.settlement.MerchantSettler.Result;
-import com.example.mfs.settlement.ReconciliationService.CheckResult;
+import com.example.mfs.onboarding.data.CustomerResponse;
+import com.example.mfs.onboarding.data.MerchantResponse;
+import com.example.mfs.payment.data.P2mRequest;
+import com.example.mfs.payment.data.PaymentResponse;
 import com.example.mfs.settlement.SettlementService;
-import com.example.mfs.settlement.SettlementService.RunSummary;
+import com.example.mfs.settlement.data.CheckResult;
+import com.example.mfs.settlement.data.Result;
+import com.example.mfs.settlement.data.RunSummary;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.support.TransactionTemplate;

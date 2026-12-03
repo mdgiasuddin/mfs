@@ -1,7 +1,14 @@
 package com.example.mfs;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import com.example.mfs.common.UuidV7Generator;
+import com.example.mfs.onboarding.data.CustomerResponse;
+import com.example.mfs.onboarding.data.MerchantResponse;
+import com.example.mfs.payment.data.P2mRequest;
+import com.example.mfs.payment.data.PaymentResponse;
+import com.example.mfs.payment.data.RefundRequest;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -12,15 +19,8 @@ import java.util.UUID;
 import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 
-import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.transaction.support.TransactionTemplate;
-import com.example.mfs.common.UuidV7Generator;
-import com.example.mfs.onboarding.OnboardingDtos.CustomerResponse;
-import com.example.mfs.onboarding.OnboardingDtos.MerchantResponse;
-import com.example.mfs.payment.PaymentDtos.P2mRequest;
-import com.example.mfs.payment.PaymentDtos.PaymentResponse;
-import com.example.mfs.payment.PaymentDtos.RefundRequest;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PartitioningTest extends IntegrationTest {
 

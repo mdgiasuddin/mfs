@@ -1,10 +1,10 @@
 package com.example.mfs;
 
-import com.example.mfs.onboarding.OnboardingDtos.CustomerResponse;
-import com.example.mfs.onboarding.OnboardingDtos.MerchantResponse;
-import com.example.mfs.payment.PaymentDtos.P2mRequest;
-import com.example.mfs.payment.PaymentDtos.PaymentResponse;
-import com.example.mfs.payment.PaymentDtos.RefundRequest;
+import com.example.mfs.onboarding.data.CustomerResponse;
+import com.example.mfs.onboarding.data.MerchantResponse;
+import com.example.mfs.payment.data.P2mRequest;
+import com.example.mfs.payment.data.PaymentResponse;
+import com.example.mfs.payment.data.RefundRequest;
 import com.example.mfs.settlement.SettlementService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

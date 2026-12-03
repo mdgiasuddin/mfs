@@ -1,28 +1,30 @@
 package com.example.mfs.payment;
 
-import com.example.mfs.MfsProperties;
 import com.example.mfs.common.ApiException;
 import com.example.mfs.common.Hashing;
 import com.example.mfs.common.Money;
 import com.example.mfs.common.UuidV7Generator;
-import com.example.mfs.ledger.Account;
+import com.example.mfs.config.MfsProperties;
 import com.example.mfs.ledger.AccountRepository;
-import com.example.mfs.ledger.AccountType;
 import com.example.mfs.ledger.LedgerService;
-import com.example.mfs.ledger.Leg;
-import com.example.mfs.onboarding.Merchant;
+import com.example.mfs.ledger.data.Account;
+import com.example.mfs.ledger.data.AccountType;
+import com.example.mfs.ledger.data.Leg;
 import com.example.mfs.onboarding.MerchantRepository;
+import com.example.mfs.onboarding.data.Merchant;
 import com.example.mfs.outbox.OutboxRepository;
-import com.example.mfs.payment.IdempotencyService.Key;
-import com.example.mfs.payment.IdempotencyService.Stored;
-import com.example.mfs.payment.PaymentDtos.CashInRequest;
-import com.example.mfs.payment.PaymentDtos.ErrorBody;
-import com.example.mfs.payment.PaymentDtos.P2mRequest;
-import com.example.mfs.payment.PaymentDtos.P2pRequest;
-import com.example.mfs.payment.PaymentDtos.PaymentResponse;
-import com.example.mfs.payment.PaymentDtos.RefundRequest;
-import com.example.mfs.payment.TransactionRepository.NewTxn;
-import com.example.mfs.payment.TransactionRepository.TxnRow;
+import com.example.mfs.payment.data.CashInRequest;
+import com.example.mfs.payment.data.ErrorBody;
+import com.example.mfs.payment.data.Key;
+import com.example.mfs.payment.data.NewTxn;
+import com.example.mfs.payment.data.Outcome;
+import com.example.mfs.payment.data.P2mRequest;
+import com.example.mfs.payment.data.P2pRequest;
+import com.example.mfs.payment.data.PaymentResponse;
+import com.example.mfs.payment.data.Plan;
+import com.example.mfs.payment.data.RefundRequest;
+import com.example.mfs.payment.data.Stored;
+import com.example.mfs.payment.data.TxnRow;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -52,42 +54,42 @@ public class PaymentService {
     private static final DateTimeFormatter REF_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final char[] CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ".toCharArray();
 
-    private final TransactionTemplate tx;
+    private final TransactionTemplate transactionTemplate;
     private final JdbcClient jdbc;
-    private final IdempotencyService idempotency;
-    private final TransactionRepository txns;
-    private final UuidV7Generator ids;
-    private final AccountRepository accounts;
-    private final MerchantRepository merchants;
-    private final LedgerService ledger;
-    private final OutboxRepository outbox;
-    private final JsonMapper json;
+    private final IdempotencyService idempotencyService;
+    private final TransactionRepository transactionRepository;
+    private final UuidV7Generator uuidV7Generator;
+    private final AccountRepository accountRepository;
+    private final MerchantRepository merchantRepository;
+    private final LedgerService ledgerService;
+    private final OutboxRepository outboxRepository;
+    private final JsonMapper jsonMapper;
     private final MfsProperties props;
 
-    public PaymentService(TransactionTemplate tx, JdbcClient jdbc, IdempotencyService idempotency,
-                          TransactionRepository txns, UuidV7Generator ids, AccountRepository accounts, MerchantRepository merchants,
-                          LedgerService ledger, OutboxRepository outbox, JsonMapper json, MfsProperties props) {
-        this.tx = tx;
+    public PaymentService(
+            TransactionTemplate transactionTemplate,
+            JdbcClient jdbc,
+            IdempotencyService idempotencyService,
+            TransactionRepository transactionRepository,
+            UuidV7Generator uuidV7Generator,
+            AccountRepository accountRepository,
+            MerchantRepository merchantRepository,
+            LedgerService ledgerService,
+            OutboxRepository outboxRepository,
+            JsonMapper jsonMapper,
+            MfsProperties props
+    ) {
+        this.transactionTemplate = transactionTemplate;
         this.jdbc = jdbc;
-        this.idempotency = idempotency;
-        this.txns = txns;
-        this.ids = ids;
-        this.accounts = accounts;
-        this.merchants = merchants;
-        this.ledger = ledger;
-        this.outbox = outbox;
-        this.json = json;
+        this.idempotencyService = idempotencyService;
+        this.transactionRepository = transactionRepository;
+        this.uuidV7Generator = uuidV7Generator;
+        this.accountRepository = accountRepository;
+        this.merchantRepository = merchantRepository;
+        this.ledgerService = ledgerService;
+        this.outboxRepository = outboxRepository;
+        this.jsonMapper = jsonMapper;
         this.props = props;
-    }
-
-    /**
-     * What a flow resolved: who pays whom, and how the row is classified.
-     */
-    private record Plan(String txnType, long payerAccountId, long payeeAccountId, Long merchantId,
-                        UUID relatedTxnId, String eventType) {
-    }
-
-    private record Outcome(PaymentResponse response, ApiException error) {
     }
 
     public PaymentResponse p2p(String idemKey, P2pRequest req) {
@@ -111,12 +113,12 @@ public class PaymentService {
         String hash = Hashing.sha256Hex("P2M|" + req.payerCustomerId() + "|" + req.merchantCode() + "|" + amount);
         return execute(new Key("CUSTOMER", req.payerCustomerId(), idemKey), hash, amount, txnId -> {
             Account payer = activeCustomerWallet(req.payerCustomerId());
-            Merchant merchant = merchants.findByCode(req.merchantCode())
+            Merchant merchant = merchantRepository.findByCode(req.merchantCode())
                     .orElseThrow(() -> ApiException.notFound("MERCHANT_NOT_FOUND", "Unknown merchant"));
             if (merchant.isNotActive()) {
                 throw ApiException.unprocessable("MERCHANT_NOT_ACTIVE", "Merchant cannot accept payments");
             }
-            Account bucket = AccountRepository.pickBucket(accounts.pendingBuckets(merchant.id(), props.currency()), txnId);
+            Account bucket = AccountRepository.pickBucket(accountRepository.pendingBuckets(merchant.id(), props.currency()), txnId);
             return new Plan("P2M", payer.id(), bucket.id(), merchant.id(), null, "P2M_COMPLETED");
         });
     }
@@ -125,20 +127,20 @@ public class PaymentService {
         BigDecimal amount = Money.requirePositive(req.amount());
         String hash = Hashing.sha256Hex("REFUND|" + merchantId + "|" + req.originalTransactionId() + "|" + amount);
         return execute(new Key("MERCHANT", merchantId, idemKey), hash, amount, txnId -> {
-            TxnRow original = txns.lockById(req.originalTransactionId())
+            TxnRow original = transactionRepository.lockById(req.originalTransactionId())
                     .orElseThrow(() -> ApiException.notFound("TRANSACTION_NOT_FOUND", "Original transaction not found"));
             if (!"P2M".equals(original.txnType()) || !"SUCCESS".equals(original.status())
                     || original.merchantId() == null || original.merchantId() != merchantId) {
                 throw ApiException.unprocessable("NOT_REFUNDABLE", "Only successful P2M sales of this merchant can be refunded");
             }
-            BigDecimal remaining = original.amount().subtract(txns.refundedTotal(original.id()));
+            BigDecimal remaining = original.amount().subtract(transactionRepository.refundedTotal(original.id()));
             if (amount.compareTo(remaining) > 0) {
                 throw ApiException.unprocessable("REFUND_EXCEEDS_ORIGINAL",
                         "Refund exceeds the refundable amount " + remaining);
             }
             // Debit a pending bucket even if the sale is already settled: the next run nets
             // it against new sales, and HOLDs the merchant if the net would go negative.
-            Account bucket = AccountRepository.pickBucket(accounts.pendingBuckets(merchantId, props.currency()), txnId);
+            Account bucket = AccountRepository.pickBucket(accountRepository.pendingBuckets(merchantId, props.currency()), txnId);
             return new Plan("REFUND", bucket.id(), original.payerAccountId(), merchantId, original.id(),
                     "REFUND_COMPLETED");
         });
@@ -152,21 +154,21 @@ public class PaymentService {
         String hash = Hashing.sha256Hex("CASH_IN|" + req.customerId() + "|" + amount);
         return execute(new Key("SYSTEM", 0, idemKey), hash, amount, _ -> {
             Account wallet = activeCustomerWallet(req.customerId());
-            Account floatAcc = accounts.systemAccount(AccountType.FLOAT, props.currency());
+            Account floatAcc = accountRepository.systemAccount(AccountType.FLOAT, props.currency());
             return new Plan("ADJUSTMENT", floatAcc.id(), wallet.id(), null, null, "CASH_IN_COMPLETED");
         });
     }
 
     private PaymentResponse execute(Key key, String hash, BigDecimal amount, Function<UUID, Plan> planner) {
-        Outcome outcome = tx.execute(_ -> {
-            var stored = idempotency.begin(key, hash);
+        Outcome outcome = transactionTemplate.execute(_ -> {
+            var stored = idempotencyService.begin(key, hash);
             if (stored.isPresent()) {
                 return replay(stored.get());
             }
-            UUID txnId = ids.nextId();
+            UUID txnId = uuidV7Generator.nextId();
             Plan plan = planner.apply(txnId);
 
-            List<Account> locked = accounts.lockInOrder(List.of(plan.payerAccountId(), plan.payeeAccountId()));
+            List<Account> locked = accountRepository.lockInOrder(List.of(plan.payerAccountId(), plan.payeeAccountId()));
             Account payer = find(locked, plan.payerAccountId());
             Account payee = find(locked, plan.payeeAccountId());
             if (!payer.currency().equals(payee.currency())) {
@@ -181,28 +183,28 @@ public class PaymentService {
             }
             String txnRef = txnRef(plan.txnType(), txnId);
             boolean ok = failure == null;
-            var created = txns.insert(new NewTxn(txnId, txnRef, plan.txnType(), ok ? "SUCCESS" : "FAILED",
+            var created = transactionRepository.insert(new NewTxn(txnId, txnRef, plan.txnType(), ok ? "SUCCESS" : "FAILED",
                     payer.id(), payee.id(), plan.merchantId(), amount, payer.currency(), plan.relatedTxnId(),
                     failure));
 
             if (!ok) {
                 String message = "INSUFFICIENT_FUNDS".equals(failure) ? "Insufficient balance" : "Account is not active";
                 ErrorBody body = new ErrorBody(failure, message, txnId);
-                idempotency.finish(key, false, txnId, 422, json.writeValueAsString(body));
+                idempotencyService.finish(key, false, txnId, 422, jsonMapper.writeValueAsString(body));
                 return new Outcome(null, toException(422, body));
             }
 
-            ledger.post(LedgerService.SRC_TRANSACTION, txnId, txnId,
+            ledgerService.post(LedgerService.SRC_TRANSACTION, txnId, txnId,
                     List.of(Leg.debit(payer.id(), amount), Leg.credit(payee.id(), amount)));
 
             PaymentResponse response = new PaymentResponse(txnId, txnRef, plan.txnType(), "SUCCESS", amount,
                     payer.currency(), payer.id(), payee.id(), plan.merchantId(), plan.relatedTxnId(), created);
-            outbox.append("TRANSACTION", txnId, plan.eventType(), Map.of(
+            outboxRepository.append("TRANSACTION", txnId, plan.eventType(), Map.of(
                     "transactionId", txnId, "txnRef", txnRef, "txnType", plan.txnType(),
                     "amount", amount, "currency", payer.currency(),
                     "payerAccountId", payer.id(), "payeeAccountId", payee.id(),
                     "merchantId", plan.merchantId() == null ? "" : plan.merchantId()));
-            idempotency.finish(key, true, txnId, 201, json.writeValueAsString(response));
+            idempotencyService.finish(key, true, txnId, 201, jsonMapper.writeValueAsString(response));
             return new Outcome(response, null);
         });
         if (outcome.error() != null) {
@@ -213,9 +215,9 @@ public class PaymentService {
 
     private Outcome replay(Stored stored) {
         if (stored.completed()) {
-            return new Outcome(json.readValue(stored.responseBody(), PaymentResponse.class), null);
+            return new Outcome(jsonMapper.readValue(stored.responseBody(), PaymentResponse.class), null);
         }
-        return new Outcome(null, toException(stored.responseCode(), json.readValue(stored.responseBody(), ErrorBody.class)));
+        return new Outcome(null, toException(stored.responseCode(), jsonMapper.readValue(stored.responseBody(), ErrorBody.class)));
     }
 
     private static ApiException toException(int status, ErrorBody body) {
@@ -245,7 +247,7 @@ public class PaymentService {
         if (!"ACTIVE".equals(status)) {
             throw ApiException.unprocessable("CUSTOMER_NOT_ACTIVE", "Customer " + customerId + " is " + status);
         }
-        return accounts.findWallet(customerId, props.currency())
+        return accountRepository.findWallet(customerId, props.currency())
                 .orElseThrow(() -> new IllegalStateException("Customer " + customerId + " has no wallet"));
     }
 

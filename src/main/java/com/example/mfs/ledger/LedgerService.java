@@ -1,8 +1,10 @@
 package com.example.mfs.ledger;
 
+import com.example.mfs.ledger.data.BalanceRow;
+import com.example.mfs.ledger.data.Leg;
+import com.example.mfs.ledger.data.PostedEntry;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -10,6 +12,9 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+
+import static java.math.BigDecimal.ZERO;
+import static org.springframework.transaction.annotation.Propagation.MANDATORY;
 
 /**
  * The only code path that changes account balances. Each call is one balanced
@@ -34,14 +39,14 @@ public class LedgerService {
      *
      * @param transactionId transactions.id when sourceType is TRANSACTION, else null
      */
-    @Transactional(propagation = Propagation.MANDATORY)
+    @Transactional(propagation = MANDATORY)
     public List<PostedEntry> post(String sourceType, UUID sourceId, UUID transactionId, List<Leg> legs) {
         List<Leg> effective = legs.stream().filter(l -> l.amount().signum() != 0).toList();
         if (effective.isEmpty()) {
             throw new IllegalArgumentException("Posting has no legs");
         }
-        BigDecimal debit = BigDecimal.ZERO;
-        BigDecimal credit = BigDecimal.ZERO;
+        BigDecimal debit = ZERO;
+        BigDecimal credit = ZERO;
         for (Leg l : effective) {
             if (l.amount().signum() < 0 || l.amount().scale() > 2) {
                 throw new IllegalArgumentException("Invalid leg amount " + l.amount());
@@ -89,6 +94,4 @@ public class LedgerService {
         return posted;
     }
 
-    private record BalanceRow(BigDecimal balance, String currency) {
-    }
 }

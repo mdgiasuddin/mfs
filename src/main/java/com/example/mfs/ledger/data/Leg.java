@@ -1,4 +1,4 @@
-package com.example.mfs.ledger;
+package com.example.mfs.ledger.data;
 
 import java.math.BigDecimal;
 
@@ -15,7 +15,7 @@ public record Leg(long accountId, char direction, BigDecimal amount) {
         return new Leg(accountId, 'C', amount);
     }
 
-    BigDecimal signedDelta() {
+    public BigDecimal signedDelta() {
         return direction == 'C' ? amount : amount.negate();
     }
 }

@@ -1,6 +1,8 @@
 package com.example.mfs.settlement;
 
 import com.example.mfs.common.Money;
+import com.example.mfs.settlement.data.Breakdown;
+import com.example.mfs.settlement.data.FeeRule;
 
 import java.math.BigDecimal;
 
@@ -17,13 +19,6 @@ import java.math.BigDecimal;
 public final class FeeCalculator {
 
     private FeeCalculator() {
-    }
-
-    public record Breakdown(BigDecimal gross, BigDecimal refund, BigDecimal fee, BigDecimal tax,
-                            BigDecimal reserve, BigDecimal net) {
-        public boolean negative() {
-            return net.signum() < 0;
-        }
     }
 
     public static Breakdown compute(BigDecimal gross, int saleCount, BigDecimal refund, FeeRule rule, int reserveBps) {

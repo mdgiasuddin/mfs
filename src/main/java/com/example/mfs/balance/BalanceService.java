@@ -1,12 +1,16 @@
 package com.example.mfs.balance;
 
-import com.example.mfs.MfsProperties;
+import com.example.mfs.balance.data.CustomerBalance;
+import com.example.mfs.balance.data.MerchantBalance;
 import com.example.mfs.common.ApiException;
-import com.example.mfs.ledger.AccountType;
+import com.example.mfs.config.MfsProperties;
+import com.example.mfs.ledger.data.AccountType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+
+import static com.example.mfs.ledger.data.AccountType.MERCHANT_PENDING;
 
 /**
  * Read-only balance lookups by owner. Each lookup is a single SQL statement, so all the
@@ -22,18 +26,6 @@ public class BalanceService {
     public BalanceService(JdbcClient jdbc, MfsProperties props) {
         this.jdbc = jdbc;
         this.currency = props.currency();
-    }
-
-    public record CustomerBalance(long customerId, String msisdn, long walletAccountId, String currency,
-                                  BigDecimal balance, String accountStatus) {
-    }
-
-    /**
-     * pending: sum of the pending buckets (unsettled sales minus refunds; can be negative).
-     * available: settled, awaiting payout. reserve: rolling hold. total = pending + available + reserve.
-     */
-    public record MerchantBalance(long merchantId, String merchantCode, String currency, BigDecimal pending,
-                                  BigDecimal available, BigDecimal reserve, BigDecimal total) {
     }
 
     public CustomerBalance customer(long customerId) {
@@ -61,7 +53,7 @@ public class BalanceService {
                          WHERE m.id = :m
                          GROUP BY m.id, m.merchant_code""")
                 .param("m", merchantId).param("cur", currency)
-                .param("pending", AccountType.MERCHANT_PENDING)
+                .param("pending", MERCHANT_PENDING)
                 .param("available", AccountType.MERCHANT_AVAILABLE)
                 .param("reserve", AccountType.MERCHANT_RESERVE)
                 .query((rs, i) -> {

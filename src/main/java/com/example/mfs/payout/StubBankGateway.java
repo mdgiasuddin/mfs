@@ -1,8 +1,8 @@
 package com.example.mfs.payout;
 
-import com.example.mfs.MfsProperties;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import com.example.mfs.config.MfsProperties;
+import lombok.Setter;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -13,20 +13,16 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * In-memory bank used until a real integration exists. Mode is switchable for tests.
  */
+@Slf4j
 @Component
 public class StubBankGateway implements BankGateway {
 
-    private static final Logger log = LoggerFactory.getLogger(StubBankGateway.class);
-
     private final Map<UUID, BankResult> submitted = new ConcurrentHashMap<>();
+    @Setter
     private volatile Status mode;
 
     public StubBankGateway(MfsProperties props) {
         this.mode = Status.valueOf(props.payout().stubMode());
-    }
-
-    public void setMode(Status mode) {
-        this.mode = mode;
     }
 
     /**

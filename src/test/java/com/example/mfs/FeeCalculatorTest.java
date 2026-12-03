@@ -1,7 +1,7 @@
 package com.example.mfs;
 
 import com.example.mfs.settlement.FeeCalculator;
-import com.example.mfs.settlement.FeeRule;
+import com.example.mfs.settlement.data.FeeRule;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;

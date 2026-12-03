@@ -1,10 +1,19 @@
-package com.example.mfs.onboarding;
+package com.example.mfs.onboarding.data;
 
 import java.math.BigDecimal;
 
-public record Merchant(long id, String merchantCode, String legalName, String status, String settlementCycle,
-                       String payoutBankCode, String payoutAccountNo, BigDecimal minPayoutAmount,
-                       int reserveBps, int pendingBuckets) {
+public record Merchant(
+        long id,
+        String merchantCode,
+        String legalName,
+        String status,
+        String settlementCycle,
+        String payoutBankCode,
+        String payoutAccountNo,
+        BigDecimal minPayoutAmount,
+        int reserveBps,
+        int pendingBuckets
+) {
 
     public boolean isNotActive() {
         return !"ACTIVE".equals(status);

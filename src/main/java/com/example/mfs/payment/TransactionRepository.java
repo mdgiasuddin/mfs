@@ -1,6 +1,8 @@
 package com.example.mfs.payment;
 
 import com.example.mfs.common.Sql;
+import com.example.mfs.payment.data.NewTxn;
+import com.example.mfs.payment.data.TxnRow;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -15,16 +17,6 @@ import java.util.UUID;
  */
 @Repository
 public class TransactionRepository {
-
-    public record NewTxn(UUID id, String txnRef, String txnType, String status, long payerAccountId,
-                         long payeeAccountId, Long merchantId, BigDecimal amount, String currency,
-                         UUID relatedTxnId, String failureCode) {
-    }
-
-    public record TxnRow(UUID id, String txnRef, String txnType, String status, long payerAccountId,
-                         long payeeAccountId, Long merchantId, BigDecimal amount, String currency,
-                         OffsetDateTime createdAt) {
-    }
 
     private final JdbcClient jdbc;
 

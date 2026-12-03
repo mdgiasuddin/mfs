@@ -1,6 +1,7 @@
 package com.example.mfs.settlement;
 
 import com.example.mfs.common.ApiException;
+import com.example.mfs.settlement.data.CheckResult;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -25,27 +26,23 @@ import java.util.Map;
 @Service
 public class ReconciliationService {
 
-    public record CheckResult(String checkName, BigDecimal expected, BigDecimal actual, boolean passed,
-                              Map<String, Object> details) {
-    }
-
     private final JdbcClient jdbc;
-    private final TransactionTemplate snapshotTx;
-    private final TransactionTemplate writeTx;
+    private final TransactionTemplate snapshotTxTemplate;
+    private final TransactionTemplate writeTxTemplate;
     private final JsonMapper json;
 
-    public ReconciliationService(JdbcClient jdbc, PlatformTransactionManager tm, JsonMapper json) {
+    public ReconciliationService(JdbcClient jdbc, PlatformTransactionManager transactionManager, JsonMapper json) {
         this.jdbc = jdbc;
         this.json = json;
-        this.snapshotTx = new TransactionTemplate(tm);
+        this.snapshotTxTemplate = new TransactionTemplate(transactionManager);
         // One snapshot for all checks. Not read-only: check 6 advances ledger_checkpoints.
-        this.snapshotTx.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
-        this.writeTx = new TransactionTemplate(tm);
+        this.snapshotTxTemplate.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        this.writeTxTemplate = new TransactionTemplate(transactionManager);
     }
 
     public List<CheckResult> reconcileRun(long runId) {
-        List<CheckResult> results = snapshotTx.execute(s -> runChecks(runId));
-        writeTx.executeWithoutResult(s -> results.forEach(r -> save(runId, r)));
+        List<CheckResult> results = snapshotTxTemplate.execute(s -> runChecks(runId));
+        writeTxTemplate.executeWithoutResult(s -> results.forEach(r -> save(runId, r)));
         return results;
     }
 
@@ -158,7 +155,7 @@ public class ReconciliationService {
                  WHERE ms.run_id = :run AND p.status = 'CONFIRMED'""", runId);
         CheckResult r = check("BANK_FILE_MATCH", confirmed, statementTotal,
                 Map.of("fileRef", fileRef == null ? "" : fileRef));
-        writeTx.executeWithoutResult(s -> save(runId, r));
+        writeTxTemplate.executeWithoutResult(s -> save(runId, r));
         return r;
     }
 

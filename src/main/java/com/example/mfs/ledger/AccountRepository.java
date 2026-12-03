@@ -1,6 +1,7 @@
 package com.example.mfs.ledger;
 
 import com.example.mfs.common.Sql;
+import com.example.mfs.ledger.data.Account;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;

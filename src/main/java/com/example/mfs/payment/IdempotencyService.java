@@ -1,6 +1,8 @@
 package com.example.mfs.payment;
 
 import com.example.mfs.common.ApiException;
+import com.example.mfs.payment.data.Key;
+import com.example.mfs.payment.data.Stored;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -16,15 +18,6 @@ import java.util.UUID;
  */
 @Service
 public class IdempotencyService {
-
-    public record Key(String clientType, long clientId, String idempotencyKey) {
-    }
-
-    public record Stored(String status, int responseCode, String responseBody) {
-        public boolean completed() {
-            return "COMPLETED".equals(status);
-        }
-    }
 
     private final JdbcClient jdbc;
 

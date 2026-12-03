@@ -1,15 +1,16 @@
 package com.example.mfs;
 
+import com.example.mfs.config.MfsProperties;
 import com.example.mfs.ledger.AccountRepository;
-import com.example.mfs.ledger.AccountType;
-import com.example.mfs.onboarding.OnboardingDtos.CreateCustomerRequest;
-import com.example.mfs.onboarding.OnboardingDtos.CreateFeeRuleRequest;
-import com.example.mfs.onboarding.OnboardingDtos.CreateMerchantRequest;
-import com.example.mfs.onboarding.OnboardingDtos.CustomerResponse;
-import com.example.mfs.onboarding.OnboardingDtos.MerchantResponse;
+import com.example.mfs.ledger.data.AccountType;
 import com.example.mfs.onboarding.OnboardingService;
-import com.example.mfs.payment.PaymentDtos.CashInRequest;
+import com.example.mfs.onboarding.data.CreateCustomerRequest;
+import com.example.mfs.onboarding.data.CreateFeeRuleRequest;
+import com.example.mfs.onboarding.data.CreateMerchantRequest;
+import com.example.mfs.onboarding.data.CustomerResponse;
+import com.example.mfs.onboarding.data.MerchantResponse;
 import com.example.mfs.payment.PaymentService;
+import com.example.mfs.payment.data.CashInRequest;
 import com.example.mfs.payout.BankGateway;
 import com.example.mfs.payout.StubBankGateway;
 import org.flywaydb.core.Flyway;

@@ -1,6 +1,6 @@
 package com.example.mfs.maintenance;
 
-import com.example.mfs.MfsProperties;
+import com.example.mfs.config.MfsProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -9,7 +9,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
-import java.time.ZoneOffset;
+
+import static java.time.ZoneOffset.UTC;
 
 /**
  * Keeps daily partitions created ahead of time and purges expired idempotency keys.
@@ -42,7 +43,7 @@ public class MaintenanceJobs {
      * Partitions are UTC days: yesterday (covers clock skew around midnight) through today + N.
      */
     public void ensurePartitions() {
-        LocalDate from = LocalDate.now(ZoneOffset.UTC).minusDays(1);
+        LocalDate from = LocalDate.now(UTC).minusDays(1);
         int days = props.maintenance().partitionDaysAhead() + 2;
         for (String table : new String[]{"transactions", "ledger_entries"}) {
             int created = jdbc.sql("SELECT ensure_daily_partitions(:t, :d, :n)")

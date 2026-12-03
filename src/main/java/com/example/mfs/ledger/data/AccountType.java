@@ -1,4 +1,4 @@
-package com.example.mfs.ledger;
+package com.example.mfs.ledger.data;
 
 public final class AccountType {
     public static final String WALLET = "WALLET";

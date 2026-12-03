@@ -1,16 +1,16 @@
 package com.example.mfs.onboarding;
 
-import com.example.mfs.MfsProperties;
 import com.example.mfs.common.ApiException;
 import com.example.mfs.common.Money;
+import com.example.mfs.config.MfsProperties;
 import com.example.mfs.ledger.AccountRepository;
-import com.example.mfs.ledger.AccountType;
-import com.example.mfs.onboarding.OnboardingDtos.CreateCustomerRequest;
-import com.example.mfs.onboarding.OnboardingDtos.CreateFeeRuleRequest;
-import com.example.mfs.onboarding.OnboardingDtos.CreateMerchantRequest;
-import com.example.mfs.onboarding.OnboardingDtos.CustomerResponse;
-import com.example.mfs.onboarding.OnboardingDtos.FeeRuleResponse;
-import com.example.mfs.onboarding.OnboardingDtos.MerchantResponse;
+import com.example.mfs.ledger.data.AccountType;
+import com.example.mfs.onboarding.data.CreateCustomerRequest;
+import com.example.mfs.onboarding.data.CreateFeeRuleRequest;
+import com.example.mfs.onboarding.data.CreateMerchantRequest;
+import com.example.mfs.onboarding.data.CustomerResponse;
+import com.example.mfs.onboarding.data.FeeRuleResponse;
+import com.example.mfs.onboarding.data.MerchantResponse;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;

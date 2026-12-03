@@ -1,5 +1,6 @@
 package com.example.mfs.onboarding;
 
+import com.example.mfs.onboarding.data.Merchant;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;

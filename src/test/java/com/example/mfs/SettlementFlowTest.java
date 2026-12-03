@@ -1,17 +1,19 @@
 package com.example.mfs;
 
-import com.example.mfs.ledger.AccountType;
-import com.example.mfs.onboarding.OnboardingDtos.CustomerResponse;
-import com.example.mfs.onboarding.OnboardingDtos.MerchantResponse;
-import com.example.mfs.payment.PaymentDtos.P2mRequest;
-import com.example.mfs.payment.PaymentDtos.PaymentResponse;
-import com.example.mfs.payment.PaymentDtos.RefundRequest;
+import com.example.mfs.ledger.data.AccountType;
+import com.example.mfs.onboarding.data.CreateFeeRuleRequest;
+import com.example.mfs.onboarding.data.CreateMerchantRequest;
+import com.example.mfs.onboarding.data.CustomerResponse;
+import com.example.mfs.onboarding.data.MerchantResponse;
+import com.example.mfs.payment.data.P2mRequest;
+import com.example.mfs.payment.data.PaymentResponse;
+import com.example.mfs.payment.data.RefundRequest;
 import com.example.mfs.payout.BankGateway;
 import com.example.mfs.payout.PayoutService;
-import com.example.mfs.settlement.MerchantSettler.Result;
-import com.example.mfs.settlement.ReconciliationService.CheckResult;
+import com.example.mfs.payout.data.ProcessSummary;
 import com.example.mfs.settlement.SettlementService;
-import com.example.mfs.settlement.SettlementService.RunSummary;
+import com.example.mfs.settlement.data.CheckResult;
+import com.example.mfs.settlement.data.RunSummary;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -20,6 +22,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static com.example.mfs.settlement.data.Result.HELD;
+import static com.example.mfs.settlement.data.Result.NOTHING_TO_SETTLE;
+import static com.example.mfs.settlement.data.Result.POSTED;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class SettlementFlowTest extends IntegrationTest {
@@ -52,7 +57,7 @@ class SettlementFlowTest extends IntegrationTest {
 
         // gross 1750, refund 100; fee = 26.25 + 6.00 = 32.25; tax = 4.84 (4.8375);
         // before reserve = 1612.91; reserve = 161.29; net = 1451.62
-        assertThat(summary.outcomes()).containsEntry(Result.POSTED, 1);
+        assertThat(summary.outcomes()).containsEntry(POSTED, 1);
         assertThat(summary.run().status()).isEqualTo("COMPLETED");
         Map<String, Object> ms = settlementRow(shop.merchantId());
         assertThat((BigDecimal) ms.get("gross_amount")).isEqualByComparingTo("1750.00");
@@ -73,7 +78,7 @@ class SettlementFlowTest extends IntegrationTest {
         assertThat(summary.checks()).hasSize(6).allMatch(CheckResult::passed);
 
         // payout worker: bank confirms -> PAID
-        PayoutService.ProcessSummary ps = payouts.processDue();
+        ProcessSummary ps = payouts.processDue();
         assertThat(ps.confirmed()).isEqualTo(1);
         assertThat(settlementRow(shop.merchantId()).get("status")).isEqualTo("PAID");
 
@@ -102,11 +107,11 @@ class SettlementFlowTest extends IntegrationTest {
         sale(buyer, shop, "100.00");
 
         RunSummary todayRun = settlement.run(today());
-        assertThat(todayRun.outcomes()).containsEntry(Result.NOTHING_TO_SETTLE, 1);
+        assertThat(todayRun.outcomes()).containsEntry(NOTHING_TO_SETTLE, 1);
         assertThat(pendingTotal(shop.merchantId())).isEqualByComparingTo("100.00");
 
         RunSummary tomorrow = settlement.run(today().plusDays(1));
-        assertThat(tomorrow.outcomes()).containsEntry(Result.POSTED, 1);
+        assertThat(tomorrow.outcomes()).containsEntry(POSTED, 1);
         assertThat(pendingTotal(shop.merchantId())).isEqualByComparingTo("0");
         assertLedgerConsistent();
     }
@@ -141,14 +146,14 @@ class SettlementFlowTest extends IntegrationTest {
         assertThat(pendingTotal(shop.merchantId())).isEqualByComparingTo("-30.00");
 
         RunSummary day2 = settlement.run(today().plusDays(1));
-        assertThat(day2.outcomes()).containsEntry(Result.HELD, 1);
+        assertThat(day2.outcomes()).containsEntry(HELD, 1);
         assertThat(settlementRow(shop.merchantId()).get("status")).isEqualTo("HELD");
         assertThat(unsettledRows(shop.merchantId())).isEqualTo(1);   // the refund is still to be netted
         assertThat(day2.checks()).allMatch(CheckResult::passed);
 
         sale(buyer, shop, "50.00");
         RunSummary day3 = settlement.run(today().plusDays(2));
-        assertThat(day3.outcomes()).containsEntry(Result.POSTED, 1);
+        assertThat(day3.outcomes()).containsEntry(POSTED, 1);
         Map<String, Object> ms = settlementRow(shop.merchantId());
         assertThat((BigDecimal) ms.get("gross_amount")).isEqualByComparingTo("50.00");
         assertThat((BigDecimal) ms.get("refund_amount")).isEqualByComparingTo("30.00");
@@ -217,7 +222,7 @@ class SettlementFlowTest extends IntegrationTest {
     void merchantWithoutFeeRuleFailsAloneAndRunIsPartial() {
         CustomerResponse buyer = customer("1000.00");
         MerchantResponse good = merchant("T+0", 0, "0", 0, 0, "0");
-        MerchantResponse noRule = onboarding.createMerchant(new com.example.mfs.onboarding.OnboardingDtos.CreateMerchantRequest(
+        MerchantResponse noRule = onboarding.createMerchant(new CreateMerchantRequest(
                 "NORULE", "No Rule Ltd", "T+0", "B", "A", amt("0"), 0, 2));
         sale(buyer, good, "10.00");
         sale(buyer, noRule, "20.00");
@@ -228,11 +233,11 @@ class SettlementFlowTest extends IntegrationTest {
         assertThat(pendingTotal(noRule.merchantId())).isEqualByComparingTo("20.00");
 
         // fix the data and rerun the same date: only the failed merchant is processed
-        onboarding.addFeeRule(noRule.merchantId(), new com.example.mfs.onboarding.OnboardingDtos.CreateFeeRuleRequest(
+        onboarding.addFeeRule(noRule.merchantId(), new CreateFeeRuleRequest(
                 java.time.LocalDate.of(2020, 1, 1), null, 0, amt("0"), 0));
         RunSummary rerun = settlement.run(today());
         assertThat(rerun.run().status()).isEqualTo("COMPLETED");
-        assertThat(rerun.outcomes()).containsEntry(Result.POSTED, 1);
+        assertThat(rerun.outcomes()).containsEntry(POSTED, 1);
         assertThat(rerun.run().merchantsDone()).isEqualTo(2);
         assertLedgerConsistent();
     }
@@ -250,7 +255,7 @@ class SettlementFlowTest extends IntegrationTest {
 
         RunSummary run = settlement.run(today());
 
-        assertThat(run.outcomes()).containsEntry(Result.POSTED, 20);
+        assertThat(run.outcomes()).containsEntry(POSTED, 20);
         assertThat(run.failures()).isEmpty();
         assertThat(run.checks()).allMatch(CheckResult::passed);
         // per merchant: fee = 3.00 + 2.00 = 5.00, tax = 0.50

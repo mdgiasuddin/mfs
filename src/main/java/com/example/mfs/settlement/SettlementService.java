@@ -1,5 +1,17 @@
 package com.example.mfs.settlement;
 
+import com.example.mfs.common.Sql;
+import com.example.mfs.config.MfsProperties;
+import com.example.mfs.settlement.data.CheckResult;
+import com.example.mfs.settlement.data.Result;
+import com.example.mfs.settlement.data.RunSummary;
+import com.example.mfs.settlement.data.SettlementRun;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -11,31 +23,16 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.jdbc.core.RowMapper;
-import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.support.TransactionTemplate;
-import com.example.mfs.MfsProperties;
-import com.example.mfs.common.Sql;
-import com.example.mfs.settlement.MerchantSettler.Result;
-
 /**
  * Daily run: fix the cutoff, settle each candidate merchant in its own transaction
- * (mfs.settlement.parallelism merchants at a time), finalise counters, reconcile.
+ * (mfs.settlement.parallelism merchants at a time), finalize counters, reconcile.
  * Re-running a date reuses the original cutoff and only does the work that is still missing.
  * What a merchant has already been settled for is recorded by its settlements' ledger_seq
  * ranges (see MerchantSettler); transactions themselves are never updated.
  */
+@Slf4j
 @Service
 public class SettlementService {
-
-    private static final Logger log = LoggerFactory.getLogger(SettlementService.class);
-
-    public record RunSummary(SettlementRun run, Map<Result, Integer> outcomes, List<String> failures,
-                             List<ReconciliationService.CheckResult> checks) {
-    }
 
     static final RowMapper<SettlementRun> RUN_MAPPER = (rs, i) -> new SettlementRun(
             rs.getLong("id"), rs.getObject("settlement_date", LocalDate.class), Sql.odt(rs, "cutoff_at"),
@@ -43,17 +40,22 @@ public class SettlementService {
             rs.getBigDecimal("net_total"), Sql.odt(rs, "started_at"), Sql.odt(rs, "completed_at"));
 
     private final JdbcClient jdbc;
-    private final TransactionTemplate tx;
-    private final MerchantSettler settler;
-    private final ReconciliationService reconciliation;
+    private final TransactionTemplate transactionTemplate;
+    private final MerchantSettler merchantSettler;
+    private final ReconciliationService reconciliationService;
     private final MfsProperties props;
 
-    public SettlementService(JdbcClient jdbc, TransactionTemplate tx, MerchantSettler settler,
-                             ReconciliationService reconciliation, MfsProperties props) {
+    public SettlementService(
+            JdbcClient jdbc,
+            TransactionTemplate transactionTemplate,
+            MerchantSettler merchantSettler,
+            ReconciliationService reconciliationService,
+            MfsProperties props
+    ) {
         this.jdbc = jdbc;
-        this.tx = tx;
-        this.settler = settler;
-        this.reconciliation = reconciliation;
+        this.transactionTemplate = transactionTemplate;
+        this.merchantSettler = merchantSettler;
+        this.reconciliationService = reconciliationService;
         this.props = props;
     }
 
@@ -63,7 +65,7 @@ public class SettlementService {
     }
 
     public RunSummary run(LocalDate date) {
-        SettlementRun run = tx.execute(s -> startOrResume(date));
+        SettlementRun run = transactionTemplate.execute(s -> startOrResume(date));
         if ("COMPLETED".equals(run.status())) {
             log.info("Settlement {} already completed, nothing to do", date);
             return new RunSummary(run, Map.of(), List.of(), List.of());
@@ -95,7 +97,7 @@ public class SettlementService {
         try (ExecutorService pool = Executors.newFixedThreadPool(parallelism,
                 Thread.ofPlatform().name("settle-" + date + "-", 0).factory())) {
             List<Future<Result>> futures = candidates.stream()
-                    .map(merchantId -> pool.submit(() -> settler.settle(run, merchantId).result()))
+                    .map(merchantId -> pool.submit(() -> merchantSettler.settle(run, merchantId).result()))
                     .toList();
             for (int i = 0; i < futures.size(); i++) {
                 long merchantId = candidates.get(i);
@@ -113,7 +115,7 @@ public class SettlementService {
         }
 
         // 3. Counters are recomputed from merchant_settlements, so concurrent / repeated runs stay correct.
-        tx.executeWithoutResult(s -> jdbc.sql("""
+        transactionTemplate.executeWithoutResult(s -> jdbc.sql("""
                         UPDATE settlement_runs r
                            SET merchants_done   = agg.done,
                                merchants_failed = :failed,
@@ -130,10 +132,10 @@ public class SettlementService {
                 .param("failed", failures.size()).param("run", run.id()).update());
 
         // 4. Reconcile; a failed check marks the run FAILED for operator attention.
-        List<ReconciliationService.CheckResult> checks = reconciliation.reconcileRun(run.id());
+        List<CheckResult> checks = reconciliationService.reconcileRun(run.id());
         if (checks.stream().anyMatch(c -> !c.passed())) {
             log.error("Settlement {} reconciliation failed: {}", date, checks);
-            tx.executeWithoutResult(s -> jdbc.sql("UPDATE settlement_runs SET status = 'FAILED' WHERE id = :id")
+            transactionTemplate.executeWithoutResult(s -> jdbc.sql("UPDATE settlement_runs SET status = 'FAILED' WHERE id = :id")
                     .param("id", run.id()).update());
         }
         SettlementRun finished = findRun(date).orElseThrow();
