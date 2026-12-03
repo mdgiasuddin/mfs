@@ -1,5 +1,6 @@
 package com.example.mfs.balance;
 
+import com.example.mfs.balance.data.AgentBalance;
 import com.example.mfs.balance.data.CustomerBalance;
 import com.example.mfs.balance.data.MerchantBalance;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,5 +29,10 @@ public class BalanceController {
     @GetMapping("/merchants/{merchantId}/balance")
     public MerchantBalance merchant(@PathVariable long merchantId) {
         return balanceService.merchant(merchantId);
+    }
+
+    @GetMapping("/agents/{agentId}/balance")
+    public AgentBalance agent(@PathVariable long agentId) {
+        return balanceService.agent(agentId);
     }
 }

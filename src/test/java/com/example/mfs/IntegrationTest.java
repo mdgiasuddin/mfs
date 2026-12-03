@@ -4,6 +4,9 @@ import com.example.mfs.config.MfsProperties;
 import com.example.mfs.ledger.AccountRepository;
 import com.example.mfs.ledger.data.AccountType;
 import com.example.mfs.onboarding.OnboardingService;
+import com.example.mfs.onboarding.data.AgentResponse;
+import com.example.mfs.onboarding.data.CreateAgentRequest;
+import com.example.mfs.onboarding.data.CreateCashOutFeeRuleRequest;
 import com.example.mfs.onboarding.data.CreateCustomerRequest;
 import com.example.mfs.onboarding.data.CreateFeeRuleRequest;
 import com.example.mfs.onboarding.data.CreateMerchantRequest;
@@ -11,6 +14,7 @@ import com.example.mfs.onboarding.data.CustomerResponse;
 import com.example.mfs.onboarding.data.MerchantResponse;
 import com.example.mfs.payment.PaymentService;
 import com.example.mfs.payment.data.CashInRequest;
+import com.example.mfs.payment.data.FloatInRequest;
 import com.example.mfs.payout.BankGateway;
 import com.example.mfs.payout.StubBankGateway;
 import org.flywaydb.core.Flyway;
@@ -51,8 +55,14 @@ public abstract class IntegrationTest {
     @Autowired
     protected MfsProperties props;
 
+    /**
+     * Agent that funds test customers (float-in + cash-in), created on first use in each test.
+     */
+    private AgentResponse fundingAgent;
+
     @BeforeEach
     void resetDatabase() {
+        fundingAgent = null;
         flyway.clean();
         flyway.migrate();
         bank.reset();
@@ -72,9 +82,27 @@ public abstract class IntegrationTest {
         CustomerResponse c = onboarding.createCustomer(
                 new CreateCustomerRequest("01700" + String.format("%06d", n), "Customer " + n, 1));
         if (new BigDecimal(balance).signum() > 0) {
-            payments.cashIn(key(), new CashInRequest(c.customerId(), amt(balance)));
+            if (fundingAgent == null) {
+                fundingAgent = agent();
+            }
+            floatIn(fundingAgent, balance);
+            payments.cashIn(key(), fundingAgent.agentId(), new CashInRequest(c.msisdn(), amt(balance)));
         }
         return c;
+    }
+
+    protected AgentResponse agent() {
+        int n = SEQ.incrementAndGet();
+        return onboarding.createAgent(new CreateAgentRequest("A" + n, "01800" + String.format("%06d", n), "Agent " + n));
+    }
+
+    protected void floatIn(AgentResponse agent, String amount) {
+        payments.floatIn(key(), new FloatInRequest(agent.agentId(), amt(amount)));
+    }
+
+    protected void cashOutRule(int feeBps, String fixedFee, int agentShareBps) {
+        onboarding.addCashOutFeeRule(new CreateCashOutFeeRuleRequest(LocalDate.of(2020, 1, 1), null, feeBps,
+                amt(fixedFee), agentShareBps));
     }
 
     protected MerchantResponse merchant(String cycle, int mdrBps, String fixedFee, int taxBps, int reserveBps,

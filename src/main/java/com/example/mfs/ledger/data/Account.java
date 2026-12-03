@@ -7,6 +7,7 @@ public record Account(
         String ownerType,
         Long customerId,
         Long merchantId,
+        Long agentId,
         String accountType,
         Long parentAccountId,
         Integer bucketNo,

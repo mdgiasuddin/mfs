@@ -17,6 +17,9 @@ public record SettlementRun(
         int merchantsFailed,
         BigDecimal grossTotal,
         BigDecimal netTotal,
+        int agentsDone,
+        int agentsFailed,
+        BigDecimal agentChargeTotal,
         OffsetDateTime startedAt,
         OffsetDateTime completedAt
 ) {

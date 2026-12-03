@@ -26,17 +26,21 @@ public class TransactionRepository {
 
     /**
      * Inserts and returns created_at (derived from the id). ledger_seq is assigned by the
-     * database after it has locked the merchant's pending bucket (trg_txn_assign_seq).
+     * database after it has locked the merchant's pending bucket, or for a CASH_OUT the agent's
+     * AGENT_FEE_PENDING account (trg_txn_assign_seq).
      */
     public OffsetDateTime insert(NewTxn t) {
         return jdbc.sql("""
                            INSERT INTO transactions (id, txn_ref, txn_type, status, payer_account_id, payee_account_id,
-                                                     merchant_id, amount, currency, related_txn_id, failure_code)
-                           VALUES (:id, :ref, :type, :status, :payer, :payee, :m, :amt, :cur, :rel, :fail)
+                                                     merchant_id, agent_id, amount, fee_amount, agent_commission,
+                                                     currency, related_txn_id, failure_code)
+                           VALUES (:id, :ref, :type, :status, :payer, :payee, :m, :a, :amt, :fee, :comm,
+                                   :cur, :rel, :fail)
                         RETURNING created_at""")
                 .param("id", t.id()).param("ref", t.txnRef()).param("type", t.txnType()).param("status", t.status())
                 .param("payer", t.payerAccountId()).param("payee", t.payeeAccountId()).param("m", t.merchantId())
-                .param("amt", t.amount()).param("cur", t.currency()).param("rel", t.relatedTxnId())
+                .param("a", t.agentId()).param("amt", t.amount())
+                .param("fee", t.feeAmount()).param("comm", t.agentCommission()).param("cur", t.currency()).param("rel", t.relatedTxnId())
                 .param("fail", t.failureCode())
                 .query((rs, i) -> Sql.odt(rs, "created_at")).single();
     }

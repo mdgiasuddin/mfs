@@ -35,7 +35,7 @@ public class ReconciliationService {
         this.jdbc = jdbc;
         this.json = json;
         this.snapshotTxTemplate = new TransactionTemplate(transactionManager);
-        // One snapshot for all checks. Not read-only: check 6 advances ledger_checkpoints.
+        // One snapshot for all checks. Not read-only: check 9 advances ledger_checkpoints.
         this.snapshotTxTemplate.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         this.writeTxTemplate = new TransactionTemplate(transactionManager);
     }
@@ -49,6 +49,16 @@ public class ReconciliationService {
     private List<CheckResult> runChecks(long runId) {
         List<CheckResult> out = new ArrayList<>();
         String posted = "SELECT id FROM merchant_settlements WHERE run_id = :run AND status <> 'HELD'";
+        String agentPosted = "SELECT id FROM agent_settlements WHERE run_id = :run";
+        String allPosted = posted + " UNION ALL " + agentPosted;
+        // Cash-outs covered by the run's agent settlements.
+        String settledCashOuts = """
+                 FROM agent_settlements s
+                 JOIN transactions t ON t.agent_id = s.agent_id
+                                    AND t.ledger_seq > s.from_seq AND t.ledger_seq <= s.to_seq
+                                    AND t.txn_type = 'CASH_OUT' AND t.status IN ('SUCCESS', 'REVERSED')
+                                    AND t.id >= uuidv7_floor(s.scan_from)
+                WHERE s.run_id = :run""";
         // Transactions covered by the run's posted settlements: each settlement's ledger_seq range.
         String settledTxns = """
                  FROM merchant_settlements ms
@@ -87,10 +97,10 @@ public class ReconciliationService {
                            AND l.source_id IN (""" + posted + ")" + entriesOfRun, runId),
                 Map.of()));
 
-        // 4. Settlement postings balance.
+        // 4. Settlement postings (merchant and agent) balance.
         out.add(check("SETTLEMENT_LEDGER_BALANCED",
-                amount("SELECT COALESCE(SUM(amount), 0) FROM ledger_entries l WHERE source_type = 'SETTLEMENT' AND direction = 'D' AND source_id IN (" + posted + ")" + entriesOfRun, runId),
-                amount("SELECT COALESCE(SUM(amount), 0) FROM ledger_entries l WHERE source_type = 'SETTLEMENT' AND direction = 'C' AND source_id IN (" + posted + ")" + entriesOfRun, runId),
+                amount("SELECT COALESCE(SUM(amount), 0) FROM ledger_entries l WHERE source_type = 'SETTLEMENT' AND direction = 'D' AND source_id IN (" + allPosted + ")" + entriesOfRun, runId),
+                amount("SELECT COALESCE(SUM(amount), 0) FROM ledger_entries l WHERE source_type = 'SETTLEMENT' AND direction = 'C' AND source_id IN (" + allPosted + ")" + entriesOfRun, runId),
                 Map.of()));
 
         // 5. Transactions in the settled ranges == txn_count recorded.
@@ -99,7 +109,33 @@ public class ReconciliationService {
                 amount("SELECT COUNT(*) " + settledTxns, runId),
                 Map.of()));
 
-        // 6. Stored balance == ledger for every account of the run's merchants, incrementally:
+        // 6. Agents: the charges of the settled cash-outs == what left AGENT_FEE_PENDING.
+        out.add(check("AGENT_PENDING_DECREASE_EQ_SETTLED",
+                amount("SELECT COALESCE(SUM(t.fee_amount), 0)" + settledCashOuts, runId),
+                amount("""
+                        SELECT COALESCE(SUM(CASE l.direction WHEN 'D' THEN l.amount ELSE -l.amount END), 0)
+                          FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
+                         WHERE l.source_type = 'SETTLEMENT' AND a.account_type = 'AGENT_FEE_PENDING'
+                           AND l.source_id IN (""" + agentPosted + ")" + entriesOfRun, runId),
+                Map.of()));
+
+        // 7. Agents: the commissions fixed on the settled cash-outs == what the agent wallets got.
+        out.add(check("AGENT_COMMISSION_EQ_WALLET_CREDIT",
+                amount("SELECT COALESCE(SUM(t.agent_commission), 0)" + settledCashOuts, runId),
+                amount("""
+                        SELECT COALESCE(SUM(CASE l.direction WHEN 'C' THEN l.amount ELSE -l.amount END), 0)
+                          FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
+                         WHERE l.source_type = 'SETTLEMENT' AND a.account_type = 'AGENT_WALLET'
+                           AND l.source_id IN (""" + agentPosted + ")" + entriesOfRun, runId),
+                Map.of()));
+
+        // 8. Cash-outs in the settled agent ranges == txn_count recorded.
+        out.add(check("AGENT_TXN_COUNT_MATCH",
+                amount("SELECT COALESCE(SUM(txn_count), 0) FROM agent_settlements WHERE run_id = :run", runId),
+                amount("SELECT COUNT(*)" + settledCashOuts, runId),
+                Map.of()));
+
+        // 9. Stored balance == ledger for every account of the run's merchants and agents, incrementally:
         //      expected = checkpoint.balance + SUM(entries with ledger_seq > checkpoint.ledger_seq)
         //    An account's entries are written under its row lock, so in this snapshot the visible
         //    entries are a prefix of its ledger_seq order and the new checkpoint is exact. Entries
@@ -112,7 +148,8 @@ public class ReconciliationService {
                             SELECT a.id, a.account_type, a.balance,
                                    c.ledger_seq AS cp_seq, c.balance AS cp_balance, c.checked_at AS cp_at
                               FROM accounts a LEFT JOIN ledger_checkpoints c ON c.account_id = a.id
-                             WHERE a.merchant_id IN (SELECT merchant_id FROM merchant_settlements WHERE run_id = :run)),
+                             WHERE a.merchant_id IN (SELECT merchant_id FROM merchant_settlements WHERE run_id = :run)
+                                OR a.agent_id IN (SELECT agent_id FROM agent_settlements WHERE run_id = :run)),
                         calc AS (
                             SELECT acc.id, acc.account_type, acc.balance,
                                    COALESCE(acc.cp_balance, 0) + COALESCE(d.delta, 0) AS ledger,

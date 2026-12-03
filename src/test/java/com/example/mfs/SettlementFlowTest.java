@@ -75,7 +75,7 @@ class SettlementFlowTest extends IntegrationTest {
         assertThat(systemBalance(AccountType.FEE_REVENUE)).isEqualByComparingTo("32.25");
         assertThat(systemBalance(AccountType.TAX_PAYABLE)).isEqualByComparingTo("4.84");
         assertThat(systemBalance(AccountType.BANK_PAYOUT_CLEARING)).isEqualByComparingTo("1451.62");
-        assertThat(summary.checks()).hasSize(6).allMatch(CheckResult::passed);
+        assertThat(summary.checks()).hasSize(9).allMatch(CheckResult::passed);
 
         // payout worker: bank confirms -> PAID
         ProcessSummary ps = payouts.processDue();

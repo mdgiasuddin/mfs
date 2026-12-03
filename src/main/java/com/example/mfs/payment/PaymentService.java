@@ -10,11 +10,16 @@ import com.example.mfs.ledger.LedgerService;
 import com.example.mfs.ledger.data.Account;
 import com.example.mfs.ledger.data.AccountType;
 import com.example.mfs.ledger.data.Leg;
+import com.example.mfs.onboarding.AgentRepository;
 import com.example.mfs.onboarding.MerchantRepository;
+import com.example.mfs.onboarding.data.Agent;
 import com.example.mfs.onboarding.data.Merchant;
 import com.example.mfs.outbox.OutboxRepository;
 import com.example.mfs.payment.data.CashInRequest;
+import com.example.mfs.payment.data.CashOutFeeRule;
+import com.example.mfs.payment.data.CashOutRequest;
 import com.example.mfs.payment.data.ErrorBody;
+import com.example.mfs.payment.data.FloatInRequest;
 import com.example.mfs.payment.data.Key;
 import com.example.mfs.payment.data.NewTxn;
 import com.example.mfs.payment.data.Outcome;
@@ -34,13 +39,15 @@ import tools.jackson.databind.json.JsonMapper;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 
 /**
- * P2P, P2M, refund and cash-in. Each request is one DB transaction:
+ * P2P, P2M, refund, agent float-in, cash-in and cash-out. Each request is one DB transaction:
  * idempotency key -> UUIDv7 id -> resolve/validate -> lock accounts in id order -> transaction row
  * -> balanced ledger posting -> outbox event -> idempotency result.
  * <p>
@@ -61,6 +68,7 @@ public class PaymentService {
     private final UuidV7Generator uuidV7Generator;
     private final AccountRepository accountRepository;
     private final MerchantRepository merchantRepository;
+    private final AgentRepository agentRepository;
     private final LedgerService ledgerService;
     private final OutboxRepository outboxRepository;
     private final JsonMapper jsonMapper;
@@ -74,6 +82,7 @@ public class PaymentService {
             UuidV7Generator uuidV7Generator,
             AccountRepository accountRepository,
             MerchantRepository merchantRepository,
+            AgentRepository agentRepository,
             LedgerService ledgerService,
             OutboxRepository outboxRepository,
             JsonMapper jsonMapper,
@@ -86,6 +95,7 @@ public class PaymentService {
         this.uuidV7Generator = uuidV7Generator;
         this.accountRepository = accountRepository;
         this.merchantRepository = merchantRepository;
+        this.agentRepository = agentRepository;
         this.ledgerService = ledgerService;
         this.outboxRepository = outboxRepository;
         this.jsonMapper = jsonMapper;
@@ -104,7 +114,7 @@ public class PaymentService {
             if (payer.id() == payee.id()) {
                 throw ApiException.unprocessable("SAME_ACCOUNT", "Payer and payee must differ");
             }
-            return new Plan("P2P", payer.id(), payee.id(), null, null, "P2P_COMPLETED");
+            return Plan.merchant("P2P", payer.id(), payee.id(), null, null, "P2P_COMPLETED");
         });
     }
 
@@ -119,7 +129,7 @@ public class PaymentService {
                 throw ApiException.unprocessable("MERCHANT_NOT_ACTIVE", "Merchant cannot accept payments");
             }
             Account bucket = AccountRepository.pickBucket(accountRepository.pendingBuckets(merchant.id(), props.currency()), txnId);
-            return new Plan("P2M", payer.id(), bucket.id(), merchant.id(), null, "P2M_COMPLETED");
+            return Plan.merchant("P2M", payer.id(), bucket.id(), merchant.id(), null, "P2M_COMPLETED");
         });
     }
 
@@ -141,21 +151,64 @@ public class PaymentService {
             // Debit a pending bucket even if the sale is already settled: the next run nets
             // it against new sales, and HOLDs the merchant if the net would go negative.
             Account bucket = AccountRepository.pickBucket(accountRepository.pendingBuckets(merchantId, props.currency()), txnId);
-            return new Plan("REFUND", bucket.id(), original.payerAccountId(), merchantId, original.id(),
+            return Plan.merchant("REFUND", bucket.id(), original.payerAccountId(), merchantId, original.id(),
                     "REFUND_COMPLETED");
         });
     }
 
     /**
-     * Funds a wallet from the FLOAT system account (agent cash-in / bank top-up).
+     * Admin: issues e-money from the FLOAT system account into an agent's wallet. This is the
+     * only way e-money enters the system; customers are funded by agents (cash-in).
      */
-    public PaymentResponse cashIn(String idemKey, CashInRequest req) {
+    public PaymentResponse floatIn(String idemKey, FloatInRequest req) {
         BigDecimal amount = Money.requirePositive(req.amount());
-        String hash = Hashing.sha256Hex("CASH_IN|" + req.customerId() + "|" + amount);
+        String hash = Hashing.sha256Hex("FLOAT_IN|" + req.agentId() + "|" + amount);
         return execute(new Key("SYSTEM", 0, idemKey), hash, amount, _ -> {
-            Account wallet = activeCustomerWallet(req.customerId());
+            Agent agent = activeAgent(agentRepository.findById(req.agentId()));
+            Account wallet = accountRepository.agentAccount(agent.id(), AccountType.AGENT_WALLET, props.currency());
             Account floatAcc = accountRepository.systemAccount(AccountType.FLOAT, props.currency());
-            return new Plan("ADJUSTMENT", floatAcc.id(), wallet.id(), null, null, "CASH_IN_COMPLETED");
+            return Plan.agent("FLOAT_IN", floatAcc.id(), wallet.id(), agent.id(), "FLOAT_IN_COMPLETED");
+        });
+    }
+
+    /**
+     * Agent cash-in: the customer hands over cash, the agent's wallet pays the customer's wallet.
+     * Free of charge.
+     */
+    public PaymentResponse cashIn(String idemKey, long agentId, CashInRequest req) {
+        BigDecimal amount = Money.requirePositive(req.amount());
+        String hash = Hashing.sha256Hex("CASH_IN|" + agentId + "|" + req.customerMsisdn() + "|" + amount);
+        return execute(new Key("AGENT", agentId, idemKey), hash, amount, _ -> {
+            Agent agent = activeAgent(agentRepository.findById(agentId));
+            Account agentWallet = accountRepository.agentAccount(agent.id(), AccountType.AGENT_WALLET, props.currency());
+            long customerId = jdbc.sql("SELECT id FROM customers WHERE msisdn = :m")
+                    .param("m", req.customerMsisdn()).query(Long.class).optional()
+                    .orElseThrow(() -> ApiException.notFound("CUSTOMER_NOT_FOUND", "No customer with that MSISDN"));
+            Account wallet = activeCustomerWallet(customerId);
+            return Plan.agent("CASH_IN", agentWallet.id(), wallet.id(), agent.id(), "CASH_IN_COMPLETED");
+        });
+    }
+
+    /**
+     * Customer cash-out at an agent. The customer is debited amount + charge; the agent's wallet
+     * gets amount at once (it pays the cash), the charge waits in the agent's AGENT_FEE_PENDING
+     * until the daily agent settlement splits it into the agent's commission and system revenue.
+     * Charge and commission are fixed now, from the rule in force on the transaction's business day.
+     */
+    public PaymentResponse cashOut(String idemKey, CashOutRequest req) {
+        BigDecimal amount = Money.requirePositive(req.amount());
+        String hash = Hashing.sha256Hex("CASH_OUT|" + req.payerCustomerId() + "|" + req.agentCode() + "|" + amount);
+        return execute(new Key("CUSTOMER", req.payerCustomerId(), idemKey), hash, amount, txnId -> {
+            Account payer = activeCustomerWallet(req.payerCustomerId());
+            Agent agent = activeAgent(agentRepository.findByCode(req.agentCode()));
+            String cur = props.currency();
+            Account agentWallet = accountRepository.agentAccount(agent.id(), AccountType.AGENT_WALLET, cur);
+            Account feePending = accountRepository.agentAccount(agent.id(), AccountType.AGENT_FEE_PENDING, cur);
+            CashOutFeeRule rule = cashOutFeeRule(LocalDate.ofInstant(UuidV7Generator.timestamp(txnId), props.zone()));
+            BigDecimal fee = Money.bps(amount, rule.feeBps()).add(rule.fixedFee());
+            BigDecimal commission = Money.bps(fee, rule.agentShareBps());
+            return new Plan("CASH_OUT", payer.id(), agentWallet.id(), null, agent.id(), null, fee, commission,
+                    feePending.id(), "CASH_OUT_COMPLETED");
         });
     }
 
@@ -168,24 +221,32 @@ public class PaymentService {
             UUID txnId = uuidV7Generator.nextId();
             Plan plan = planner.apply(txnId);
 
-            List<Account> locked = accountRepository.lockInOrder(List.of(plan.payerAccountId(), plan.payeeAccountId()));
+            List<Long> ids = new ArrayList<>(List.of(plan.payerAccountId(), plan.payeeAccountId()));
+            if (plan.charged()) {
+                ids.add(plan.feeAccountId());
+            }
+            List<Account> locked = accountRepository.lockInOrder(ids);
             Account payer = find(locked, plan.payerAccountId());
             Account payee = find(locked, plan.payeeAccountId());
-            if (!payer.currency().equals(payee.currency())) {
+            Account feeAcc = plan.charged() ? find(locked, plan.feeAccountId()) : null;
+            if (!payer.currency().equals(payee.currency())
+                    || (feeAcc != null && !payer.currency().equals(feeAcc.currency()))) {
                 throw ApiException.unprocessable("CURRENCY_MISMATCH", "Accounts use different currencies");
             }
 
+            BigDecimal fee = plan.fee();
+            BigDecimal total = amount.add(fee);
             String failure = null;
-            if (payer.isNotActive() || payee.isNotActive()) {
+            if (payer.isNotActive() || payee.isNotActive() || (feeAcc != null && feeAcc.isNotActive())) {
                 failure = "ACCOUNT_NOT_ACTIVE";
-            } else if (!payer.canDebit(amount)) {
+            } else if (!payer.canDebit(total)) {
                 failure = "INSUFFICIENT_FUNDS";
             }
             String txnRef = txnRef(plan.txnType(), txnId);
             boolean ok = failure == null;
             var created = transactionRepository.insert(new NewTxn(txnId, txnRef, plan.txnType(), ok ? "SUCCESS" : "FAILED",
-                    payer.id(), payee.id(), plan.merchantId(), amount, payer.currency(), plan.relatedTxnId(),
-                    failure));
+                    payer.id(), payee.id(), plan.merchantId(), plan.agentId(), amount, fee, plan.agentCommission(),
+                    payer.currency(), plan.relatedTxnId(), failure));
 
             if (!ok) {
                 String message = "INSUFFICIENT_FUNDS".equals(failure) ? "Insufficient balance" : "Account is not active";
@@ -194,16 +255,22 @@ public class PaymentService {
                 return new Outcome(null, toException(422, body));
             }
 
-            ledgerService.post(LedgerService.SRC_TRANSACTION, txnId, txnId,
-                    List.of(Leg.debit(payer.id(), amount), Leg.credit(payee.id(), amount)));
+            List<Leg> legs = new ArrayList<>(List.of(Leg.debit(payer.id(), total), Leg.credit(payee.id(), amount)));
+            if (feeAcc != null) {
+                legs.add(Leg.credit(feeAcc.id(), fee));   // a zero fee leg is dropped by post()
+            }
+            ledgerService.post(LedgerService.SRC_TRANSACTION, txnId, txnId, legs);
 
-            PaymentResponse response = new PaymentResponse(txnId, txnRef, plan.txnType(), "SUCCESS", amount,
-                    payer.currency(), payer.id(), payee.id(), plan.merchantId(), plan.relatedTxnId(), created);
-            outboxRepository.append("TRANSACTION", txnId, plan.eventType(), Map.of(
-                    "transactionId", txnId, "txnRef", txnRef, "txnType", plan.txnType(),
-                    "amount", amount, "currency", payer.currency(),
-                    "payerAccountId", payer.id(), "payeeAccountId", payee.id(),
-                    "merchantId", plan.merchantId() == null ? "" : plan.merchantId()));
+            PaymentResponse response = new PaymentResponse(txnId, txnRef, plan.txnType(), "SUCCESS", amount, fee,
+                    total, payer.currency(), payer.id(), payee.id(), plan.merchantId(), plan.agentId(),
+                    plan.relatedTxnId(), created);
+            outboxRepository.append("TRANSACTION", txnId, plan.eventType(), Map.ofEntries(
+                    Map.entry("transactionId", txnId), Map.entry("txnRef", txnRef),
+                    Map.entry("txnType", plan.txnType()), Map.entry("amount", amount), Map.entry("fee", fee),
+                    Map.entry("agentCommission", plan.agentCommission()), Map.entry("currency", payer.currency()),
+                    Map.entry("payerAccountId", payer.id()), Map.entry("payeeAccountId", payee.id()),
+                    Map.entry("merchantId", plan.merchantId() == null ? "" : plan.merchantId()),
+                    Map.entry("agentId", plan.agentId() == null ? "" : plan.agentId())));
             idempotencyService.finish(key, true, txnId, 201, jsonMapper.writeValueAsString(response));
             return new Outcome(response, null);
         });
@@ -249,6 +316,25 @@ public class PaymentService {
         }
         return accountRepository.findWallet(customerId, props.currency())
                 .orElseThrow(() -> new IllegalStateException("Customer " + customerId + " has no wallet"));
+    }
+
+    private static Agent activeAgent(Optional<Agent> found) {
+        Agent agent = found.orElseThrow(() -> ApiException.notFound("AGENT_NOT_FOUND", "Unknown agent"));
+        if (agent.isNotActive()) {
+            throw ApiException.unprocessable("AGENT_NOT_ACTIVE", "Agent " + agent.agentCode() + " is " + agent.status());
+        }
+        return agent;
+    }
+
+    private CashOutFeeRule cashOutFeeRule(LocalDate day) {
+        return jdbc.sql("""
+                        SELECT id, fee_bps, fixed_fee, agent_share_bps FROM cash_out_fee_rules
+                         WHERE effective_from <= :d AND (effective_to IS NULL OR effective_to > :d)""")
+                .param("d", day)
+                .query((rs, i) -> new CashOutFeeRule(rs.getLong(1), rs.getInt(2), rs.getBigDecimal(3), rs.getInt(4)))
+                .optional()
+                .orElseThrow(() -> ApiException.unprocessable("NO_CASH_OUT_FEE_RULE",
+                        "No cash-out fee rule in force on " + day));
     }
 
     private static Account find(List<Account> locked, long id) {

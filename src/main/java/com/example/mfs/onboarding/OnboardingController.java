@@ -1,5 +1,8 @@
 package com.example.mfs.onboarding;
 
+import com.example.mfs.onboarding.data.AgentResponse;
+import com.example.mfs.onboarding.data.CreateAgentRequest;
+import com.example.mfs.onboarding.data.CreateCashOutFeeRuleRequest;
 import com.example.mfs.onboarding.data.CreateCustomerRequest;
 import com.example.mfs.onboarding.data.CreateFeeRuleRequest;
 import com.example.mfs.onboarding.data.CreateMerchantRequest;
@@ -36,6 +39,18 @@ public class OnboardingController {
     @ResponseStatus(CREATED)
     public MerchantResponse createMerchant(@Valid @RequestBody CreateMerchantRequest req) {
         return onboardingService.createMerchant(req);
+    }
+
+    @PostMapping("/agents")
+    @ResponseStatus(CREATED)
+    public AgentResponse createAgent(@Valid @RequestBody CreateAgentRequest req) {
+        return onboardingService.createAgent(req);
+    }
+
+    @PostMapping("/admin/cash-out-fee-rules")
+    @ResponseStatus(CREATED)
+    public FeeRuleResponse addCashOutFeeRule(@Valid @RequestBody CreateCashOutFeeRuleRequest req) {
+        return onboardingService.addCashOutFeeRule(req);
     }
 
     @PostMapping("/merchants/{merchantId}/fee-rules")

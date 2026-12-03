@@ -11,7 +11,10 @@ public record NewTxn(
         long payerAccountId,
         long payeeAccountId,
         Long merchantId,
+        Long agentId,
         BigDecimal amount,
+        BigDecimal feeAmount,
+        BigDecimal agentCommission,
         String currency,
         UUID relatedTxnId,
         String failureCode

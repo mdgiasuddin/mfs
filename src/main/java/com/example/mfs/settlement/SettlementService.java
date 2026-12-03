@@ -24,8 +24,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 /**
- * Daily run: fix the cutoff, settle each candidate merchant in its own transaction
- * (mfs.settlement.parallelism merchants at a time), finalize counters, reconcile.
+ * Daily run: fix the cutoff, settle each candidate merchant and each candidate agent (cash-out
+ * charge distribution) in its own transaction (mfs.settlement.parallelism at a time), finalize
+ * counters, reconcile.
  * Re-running a date reuses the original cutoff and only does the work that is still missing.
  * What a merchant has already been settled for is recorded by its settlements' ledger_seq
  * ranges (see MerchantSettler); transactions themselves are never updated.
@@ -37,11 +38,13 @@ public class SettlementService {
     static final RowMapper<SettlementRun> RUN_MAPPER = (rs, i) -> new SettlementRun(
             rs.getLong("id"), rs.getObject("settlement_date", LocalDate.class), Sql.odt(rs, "cutoff_at"),
             rs.getString("status"), rs.getInt("merchants_total"), rs.getInt("merchants_done"), rs.getInt("merchants_failed"), rs.getBigDecimal("gross_total"),
-            rs.getBigDecimal("net_total"), Sql.odt(rs, "started_at"), Sql.odt(rs, "completed_at"));
+            rs.getBigDecimal("net_total"), rs.getInt("agents_done"), rs.getInt("agents_failed"),
+            rs.getBigDecimal("agent_charge_total"), Sql.odt(rs, "started_at"), Sql.odt(rs, "completed_at"));
 
     private final JdbcClient jdbc;
     private final TransactionTemplate transactionTemplate;
     private final MerchantSettler merchantSettler;
+    private final AgentSettler agentSettler;
     private final ReconciliationService reconciliationService;
     private final MfsProperties props;
 
@@ -49,12 +52,14 @@ public class SettlementService {
             JdbcClient jdbc,
             TransactionTemplate transactionTemplate,
             MerchantSettler merchantSettler,
+            AgentSettler agentSettler,
             ReconciliationService reconciliationService,
             MfsProperties props
     ) {
         this.jdbc = jdbc;
         this.transactionTemplate = transactionTemplate;
         this.merchantSettler = merchantSettler;
+        this.agentSettler = agentSettler;
         this.reconciliationService = reconciliationService;
         this.props = props;
     }
@@ -68,7 +73,7 @@ public class SettlementService {
         SettlementRun run = transactionTemplate.execute(s -> startOrResume(date));
         if ("COMPLETED".equals(run.status())) {
             log.info("Settlement {} already completed, nothing to do", date);
-            return new RunSummary(run, Map.of(), List.of(), List.of());
+            return new RunSummary(run, Map.of(), Map.of(), List.of(), List.of());
         }
 
         // 1. Candidates: merchants whose pending buckets hold money (unsettled sales, refunds,
@@ -87,49 +92,63 @@ public class SettlementService {
                         ORDER BY 1""")
                 .param("cutoff", run.cutoffAt())
                 .query(Long.class).list();
+        // Agents holding undistributed cash-out charges, plus agents with recent cash-outs.
+        List<Long> agentCandidates = jdbc.sql("""
+                        SELECT agent_id FROM accounts
+                         WHERE account_type = 'AGENT_FEE_PENDING' AND balance <> 0
+                        UNION
+                        SELECT DISTINCT agent_id FROM transactions
+                         WHERE txn_type = 'CASH_OUT' AND status IN ('SUCCESS', 'REVERSED')
+                           AND id >= uuidv7_floor(CAST(:cutoff AS timestamptz) - INTERVAL '2 days')
+                           AND id < uuidv7_floor(:cutoff)
+                        ORDER BY 1""")
+                .param("cutoff", run.cutoffAt())
+                .query(Long.class).list();
 
-        // 2. One transaction per merchant, several merchants at a time; a failure only affects
-        //    that merchant. Fee / tax / clearing accounts are bucketed by merchant, so workers
+        // 2. One transaction per merchant / agent, several at a time; a failure only affects that
+        //    merchant / agent. Fee / tax / clearing accounts are bucketed by owner id, so workers
         //    rarely wait on each other.
         Map<Result, Integer> outcomes = new EnumMap<>(Result.class);
+        Map<Result, Integer> agentOutcomes = new EnumMap<>(Result.class);
         List<String> failures = new ArrayList<>();
+        int merchantFailures;
         int parallelism = Math.max(1, props.settlement().parallelism());
         try (ExecutorService pool = Executors.newFixedThreadPool(parallelism,
                 Thread.ofPlatform().name("settle-" + date + "-", 0).factory())) {
             List<Future<Result>> futures = candidates.stream()
                     .map(merchantId -> pool.submit(() -> merchantSettler.settle(run, merchantId).result()))
                     .toList();
-            for (int i = 0; i < futures.size(); i++) {
-                long merchantId = candidates.get(i);
-                try {
-                    outcomes.merge(futures.get(i).get(), 1, Integer::sum);
-                } catch (ExecutionException e) {
-                    log.error("Settlement {} failed for merchant {}", date, merchantId, e.getCause());
-                    failures.add(merchantId + ": " + e.getCause().getMessage());
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    pool.shutdownNow();
-                    throw new IllegalStateException("Settlement " + date + " interrupted", e);
-                }
-            }
+            List<Future<Result>> agentFutures = agentCandidates.stream()
+                    .map(agentId -> pool.submit(() -> agentSettler.settle(run, agentId).result()))
+                    .toList();
+            merchantFailures = collect(date, "merchant", candidates, futures, outcomes, failures, pool);
+            collect(date, "agent", agentCandidates, agentFutures, agentOutcomes, failures, pool);
         }
+        int failedMerchants = merchantFailures;
+        int failedAgents = failures.size() - merchantFailures;
 
         // 3. Counters are recomputed from merchant_settlements, so concurrent / repeated runs stay correct.
         transactionTemplate.executeWithoutResult(s -> jdbc.sql("""
                         UPDATE settlement_runs r
-                           SET merchants_done   = agg.done,
-                               merchants_failed = :failed,
-                               merchants_total  = agg.done + :failed,
-                               gross_total      = agg.gross,
-                               net_total        = agg.net,
-                               status           = CASE WHEN :failed > 0 THEN 'PARTIAL' ELSE 'COMPLETED' END,
-                               completed_at     = now()
+                           SET merchants_done     = agg.done,
+                               merchants_failed   = :failed,
+                               merchants_total    = agg.done + :failed,
+                               gross_total        = agg.gross,
+                               net_total          = agg.net,
+                               agents_done        = ag.done,
+                               agents_failed      = :agentsFailed,
+                               agent_charge_total = ag.charge,
+                               status             = CASE WHEN :failed + :agentsFailed > 0 THEN 'PARTIAL' ELSE 'COMPLETED' END,
+                               completed_at       = now()
                           FROM (SELECT COUNT(*) AS done,
                                        COALESCE(SUM(gross_amount) FILTER (WHERE status <> 'HELD'), 0) AS gross,
                                        COALESCE(SUM(net_amount)   FILTER (WHERE status <> 'HELD'), 0) AS net
-                                  FROM merchant_settlements WHERE run_id = :run) agg
+                                  FROM merchant_settlements WHERE run_id = :run) agg,
+                               (SELECT COUNT(*) AS done, COALESCE(SUM(charge_amount), 0) AS charge
+                                  FROM agent_settlements WHERE run_id = :run) ag
                          WHERE r.id = :run""")
-                .param("failed", failures.size()).param("run", run.id()).update());
+                .param("failed", failedMerchants).param("agentsFailed", failedAgents)
+                .param("run", run.id()).update());
 
         // 4. Reconcile; a failed check marks the run FAILED for operator attention.
         List<CheckResult> checks = reconciliationService.reconcileRun(run.id());
@@ -139,8 +158,33 @@ public class SettlementService {
                     .param("id", run.id()).update());
         }
         SettlementRun finished = findRun(date).orElseThrow();
-        log.info("Settlement {} finished: status={} outcomes={} failures={}", date, finished.status(), outcomes, failures.size());
-        return new RunSummary(finished, outcomes, failures, checks);
+        log.info("Settlement {} finished: status={} merchants={} agents={} failures={}", date, finished.status(),
+                outcomes, agentOutcomes, failures.size());
+        return new RunSummary(finished, outcomes, agentOutcomes, failures, checks);
+    }
+
+    /**
+     * Waits for the futures, tallies results and records failures as "kind id: message".
+     * Returns the number of failures.
+     */
+    private static int collect(LocalDate date, String kind, List<Long> ids, List<Future<Result>> futures,
+                               Map<Result, Integer> outcomes, List<String> failures, ExecutorService pool) {
+        int failed = 0;
+        for (int i = 0; i < futures.size(); i++) {
+            long id = ids.get(i);
+            try {
+                outcomes.merge(futures.get(i).get(), 1, Integer::sum);
+            } catch (ExecutionException e) {
+                log.error("Settlement {} failed for {} {}", date, kind, id, e.getCause());
+                failures.add(kind + " " + id + ": " + e.getCause().getMessage());
+                failed++;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                pool.shutdownNow();
+                throw new IllegalStateException("Settlement " + date + " interrupted", e);
+            }
+        }
+        return failed;
     }
 
     /**

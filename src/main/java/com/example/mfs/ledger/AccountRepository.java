@@ -16,12 +16,12 @@ import java.util.UUID;
 public class AccountRepository {
 
     static final String COLUMNS = """
-            id, owner_type, customer_id, merchant_id, account_type, parent_account_id, bucket_no,
+            id, owner_type, customer_id, merchant_id, agent_id, account_type, parent_account_id, bucket_no,
             currency, balance, allow_negative, status\s""";
 
     static final RowMapper<Account> MAPPER = (rs, i) -> new Account(
             rs.getLong("id"), rs.getString("owner_type"), Sql.nullableLong(rs, "customer_id"),
-            Sql.nullableLong(rs, "merchant_id"), rs.getString("account_type"),
+            Sql.nullableLong(rs, "merchant_id"), Sql.nullableLong(rs, "agent_id"), rs.getString("account_type"),
             Sql.nullableLong(rs, "parent_account_id"),
             rs.getObject("bucket_no") == null ? null : rs.getInt("bucket_no"),
             rs.getString("currency"), rs.getBigDecimal("balance"), rs.getBoolean("allow_negative"),
@@ -68,6 +68,16 @@ public class AccountRepository {
     }
 
     /**
+     * The agent's account of the given type (AGENT_WALLET or AGENT_FEE_PENDING).
+     */
+    public Account agentAccount(long agentId, String accountType, String currency) {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM accounts WHERE agent_id = :a AND account_type = :t AND currency = :cur")
+                .param("a", agentId).param("t", accountType).param("cur", currency)
+                .query(MAPPER).optional()
+                .orElseThrow(() -> new IllegalStateException("Agent " + agentId + " has no " + accountType + " account"));
+    }
+
+    /**
      * MERCHANT_PENDING bucket accounts, ordered by bucket_no.
      */
     public List<Account> pendingBuckets(long merchantId, String currency) {
@@ -91,11 +101,11 @@ public class AccountRepository {
     }
 
     /**
-     * Bucket of a bucketed system account for {@code merchantId} (merchant id mod bucket count).
-     * Concurrent settlements of different merchants mostly hit different rows; one merchant
-     * always uses the same bucket, so a payout and its cancellation touch the same row.
+     * Bucket of a bucketed system account for {@code ownerId}, a merchant or agent id (id mod
+     * bucket count). Concurrent settlements of different owners mostly hit different rows; one
+     * merchant always uses the same bucket, so a payout and its cancellation touch the same row.
      */
-    public long systemBucket(String accountType, String currency, long merchantId) {
+    public long systemBucket(String accountType, String currency, long ownerId) {
         List<Long> buckets = jdbc.sql("""
                         SELECT id FROM accounts
                          WHERE owner_type = 'SYSTEM' AND account_type = :t AND currency = :cur
@@ -104,7 +114,7 @@ public class AccountRepository {
         if (buckets.isEmpty()) {
             throw new IllegalStateException("System account " + accountType + " has no buckets");
         }
-        return buckets.get((int) Math.floorMod(merchantId, (long) buckets.size()));
+        return buckets.get((int) Math.floorMod(ownerId, (long) buckets.size()));
     }
 
     public long insert(String ownerType, Long customerId, Long merchantId, String accountType,
@@ -115,6 +125,14 @@ public class AccountRepository {
                         VALUES (:ot, :c, :m, :t, :p, :b, :cur, :neg) RETURNING id""")
                 .param("ot", ownerType).param("c", customerId).param("m", merchantId).param("t", accountType)
                 .param("p", parentId).param("b", bucketNo).param("cur", currency).param("neg", allowNegative)
+                .query(Long.class).single();
+    }
+
+    public long insertAgentAccount(long agentId, String accountType, String currency) {
+        return jdbc.sql("""
+                        INSERT INTO accounts (owner_type, agent_id, account_type, currency, allow_negative)
+                        VALUES ('AGENT', :a, :t, :cur, FALSE) RETURNING id""")
+                .param("a", agentId).param("t", accountType).param("cur", currency)
                 .query(Long.class).single();
     }
 

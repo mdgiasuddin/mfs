@@ -4,6 +4,8 @@ import com.example.mfs.common.ApiException;
 import com.example.mfs.ledger.AccountRepository;
 import com.example.mfs.ledger.data.Account;
 import com.example.mfs.payment.data.CashInRequest;
+import com.example.mfs.payment.data.CashOutRequest;
+import com.example.mfs.payment.data.FloatInRequest;
 import com.example.mfs.payment.data.P2mRequest;
 import com.example.mfs.payment.data.P2pRequest;
 import com.example.mfs.payment.data.PaymentResponse;
@@ -58,10 +60,26 @@ public class PaymentController {
         return paymentService.refund(key, merchantId, req);
     }
 
-    @PostMapping("/admin/cash-in")
+    @PostMapping("/payments/cash-out")
     @ResponseStatus(HttpStatus.CREATED)
-    public PaymentResponse cashIn(@RequestHeader(IDEMPOTENCY_KEY) String key, @Valid @RequestBody CashInRequest req) {
-        return paymentService.cashIn(key, req);
+    public PaymentResponse cashOut(@RequestHeader(IDEMPOTENCY_KEY) String key, @Valid @RequestBody CashOutRequest req) {
+        return paymentService.cashOut(key, req);
+    }
+
+    /**
+     * agentId would come from the authenticated agent in production.
+     */
+    @PostMapping("/agents/{agentId}/cash-in")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PaymentResponse cashIn(@RequestHeader(IDEMPOTENCY_KEY) String key, @PathVariable long agentId,
+                                  @Valid @RequestBody CashInRequest req) {
+        return paymentService.cashIn(key, agentId, req);
+    }
+
+    @PostMapping("/admin/agent-float")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PaymentResponse floatIn(@RequestHeader(IDEMPOTENCY_KEY) String key, @Valid @RequestBody FloatInRequest req) {
+        return paymentService.floatIn(key, req);
     }
 
     @GetMapping("/accounts/{accountId}")

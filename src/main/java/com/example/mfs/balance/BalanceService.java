@@ -1,5 +1,6 @@
 package com.example.mfs.balance;
 
+import com.example.mfs.balance.data.AgentBalance;
 import com.example.mfs.balance.data.CustomerBalance;
 import com.example.mfs.balance.data.MerchantBalance;
 import com.example.mfs.common.ApiException;
@@ -65,5 +66,33 @@ public class BalanceService {
                 })
                 .optional()
                 .orElseThrow(() -> ApiException.notFound("MERCHANT_NOT_FOUND", "Unknown merchant " + merchantId));
+    }
+
+    /**
+     * pendingCommission sums the commission fixed on the agent's cash-outs after its last agent
+     * settlement (same range and partition bound the settler uses, index-only).
+     */
+    public AgentBalance agent(long agentId) {
+        return jdbc.sql("""
+                        WITH last AS (
+                            SELECT to_seq, cutoff_at FROM agent_settlements
+                             WHERE agent_id = :a ORDER BY to_seq DESC LIMIT 1)
+                        SELECT ag.id, ag.agent_code, w.id, w.currency, w.balance, w.status, p.balance,
+                               (SELECT COALESCE(SUM(t.agent_commission), 0) FROM transactions t
+                                 WHERE t.agent_id = ag.id AND t.txn_type = 'CASH_OUT'
+                                   AND t.status IN ('SUCCESS', 'REVERSED')
+                                   AND t.ledger_seq > COALESCE((SELECT to_seq FROM last), 0)
+                                   AND t.id >= uuidv7_floor(COALESCE((SELECT cutoff_at FROM last), ag.created_at)
+                                                            - INTERVAL '1 day'))
+                          FROM agents ag
+                          JOIN accounts w ON w.agent_id = ag.id AND w.account_type = :wallet AND w.currency = :cur
+                          JOIN accounts p ON p.agent_id = ag.id AND p.account_type = :pending AND p.currency = :cur
+                         WHERE ag.id = :a""")
+                .param("a", agentId).param("cur", currency)
+                .param("wallet", AccountType.AGENT_WALLET).param("pending", AccountType.AGENT_FEE_PENDING)
+                .query((rs, i) -> new AgentBalance(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getString(4),
+                        rs.getBigDecimal(5), rs.getString(6), rs.getBigDecimal(7), rs.getBigDecimal(8)))
+                .optional()
+                .orElseThrow(() -> ApiException.notFound("AGENT_NOT_FOUND", "Unknown agent " + agentId));
     }
 }

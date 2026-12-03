@@ -5,6 +5,9 @@ import com.example.mfs.common.Money;
 import com.example.mfs.config.MfsProperties;
 import com.example.mfs.ledger.AccountRepository;
 import com.example.mfs.ledger.data.AccountType;
+import com.example.mfs.onboarding.data.AgentResponse;
+import com.example.mfs.onboarding.data.CreateAgentRequest;
+import com.example.mfs.onboarding.data.CreateCashOutFeeRuleRequest;
 import com.example.mfs.onboarding.data.CreateCustomerRequest;
 import com.example.mfs.onboarding.data.CreateFeeRuleRequest;
 import com.example.mfs.onboarding.data.CreateMerchantRequest;
@@ -80,6 +83,43 @@ public class OnboardingService {
         long available = accounts.insert("MERCHANT", null, merchantId, AccountType.MERCHANT_AVAILABLE, null, null, currency, false);
         long reserve = accounts.insert("MERCHANT", null, merchantId, AccountType.MERCHANT_RESERVE, null, null, currency, false);
         return new MerchantResponse(merchantId, req.merchantCode(), header, buckets, available, reserve);
+    }
+
+    /**
+     * An agent gets an AGENT_WALLET (its e-money float, funded by float-in) and an
+     * AGENT_FEE_PENDING account (cash-out charges until the daily agent settlement).
+     */
+    @Transactional
+    public AgentResponse createAgent(CreateAgentRequest req) {
+        long agentId;
+        try {
+            agentId = jdbc.sql("""
+                            INSERT INTO agents (agent_code, msisdn, name) VALUES (:code, :m, :n) RETURNING id""")
+                    .param("code", req.agentCode()).param("m", req.msisdn()).param("n", req.name())
+                    .query(Long.class).single();
+        } catch (DataIntegrityViolationException e) {
+            throw ApiException.conflict("AGENT_EXISTS", "Agent code or MSISDN already registered");
+        }
+        long wallet = accounts.insertAgentAccount(agentId, AccountType.AGENT_WALLET, currency);
+        long feePending = accounts.insertAgentAccount(agentId, AccountType.AGENT_FEE_PENDING, currency);
+        return new AgentResponse(agentId, req.agentCode(), wallet, feePending);
+    }
+
+    @Transactional
+    public FeeRuleResponse addCashOutFeeRule(CreateCashOutFeeRuleRequest req) {
+        try {
+            long id = jdbc.sql("""
+                            INSERT INTO cash_out_fee_rules (effective_from, effective_to, fee_bps, fixed_fee, agent_share_bps)
+                            VALUES (:from, :to, :fee, :fixed, :share) RETURNING id""")
+                    .param("from", req.effectiveFrom()).param("to", req.effectiveTo())
+                    .param("fee", req.feeBps())
+                    .param("fixed", Objects.requireNonNullElse(req.fixedFee(), Money.zero()))
+                    .param("share", req.agentShareBps())
+                    .query(Long.class).single();
+            return new FeeRuleResponse(id);
+        } catch (DataIntegrityViolationException e) {
+            throw ApiException.conflict("FEE_RULE_OVERLAP", "Fee rule overlaps an existing rule or is invalid");
+        }
     }
 
     @Transactional
