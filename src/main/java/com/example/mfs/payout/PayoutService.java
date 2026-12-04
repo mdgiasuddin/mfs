@@ -6,11 +6,10 @@ import com.example.mfs.config.MfsProperties;
 import com.example.mfs.ledger.AccountRepository;
 import com.example.mfs.ledger.LedgerService;
 import com.example.mfs.ledger.data.Account;
-import com.example.mfs.ledger.data.AccountType;
 import com.example.mfs.ledger.data.Leg;
 import com.example.mfs.onboarding.data.Merchant;
 import com.example.mfs.outbox.OutboxRepository;
-import com.example.mfs.payout.BankGateway.BankResult;
+import com.example.mfs.payout.data.BankResult;
 import com.example.mfs.payout.data.Claimed;
 import com.example.mfs.payout.data.ProcessSummary;
 import lombok.extern.slf4j.Slf4j;
@@ -25,6 +24,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import static com.example.mfs.ledger.LedgerService.SRC_PAYOUT;
+import static com.example.mfs.ledger.data.AccountType.BANK_PAYOUT_CLEARING;
+import static com.example.mfs.ledger.data.AccountType.MERCHANT_AVAILABLE;
 import static org.springframework.transaction.annotation.Propagation.MANDATORY;
 
 /**
@@ -36,7 +38,7 @@ import static org.springframework.transaction.annotation.Propagation.MANDATORY;
  *                        '--rejected--> FAILED --retry--> SENT ... --max attempts--> CANCELLED (funds returned)
  * </pre>
  * The bank call happens outside any DB transaction; a crash between claim and result
- * leaves the payout SENT and it is resolved by asking the bank for its status.
+ * leaves the payout SENT, and it is resolved by asking the bank for its status.
  */
 @Slf4j
 @Service
@@ -87,8 +89,8 @@ public class PayoutService {
                 .param("id", payoutId).param("ms", settlementId).param("m", merchant.id()).param("amt", amount)
                 .param("bank", merchant.payoutBankCode()).param("acc", merchant.payoutAccountNo())
                 .update();
-        long clearing = accountRepository.systemBucket(AccountType.BANK_PAYOUT_CLEARING, available.currency(), merchant.id());
-        ledgerService.post(LedgerService.SRC_PAYOUT, payoutId, null,
+        long clearing = accountRepository.systemBucket(BANK_PAYOUT_CLEARING, available.currency(), merchant.id());
+        ledgerService.post(SRC_PAYOUT, payoutId, null,
                 List.of(Leg.debit(availableAccountId, amount), Leg.credit(clearing, amount)));
         jdbc.sql("""
                         UPDATE merchant_settlements SET status = 'PAYOUT_PENDING', payout_id = :p
@@ -142,7 +144,7 @@ public class PayoutService {
                 .query((rs, i) -> new Claimed(Sql.uuid(rs, "id"), rs.getLong(2), rs.getBigDecimal(3), rs.getString(4),
                         rs.getString(5), !"SENT".equals(rs.getString(6)), rs.getInt(7)))
                 .list();
-        for (Claimed c : due) {
+        for (Claimed claimed : due) {
             jdbc.sql("""
                             UPDATE payouts
                                SET status = 'SENT',
@@ -150,8 +152,8 @@ public class PayoutService {
                                    sent_at = CASE WHEN :resubmit THEN now() ELSE sent_at END,
                                    next_attempt_at = now() + CAST(:timeout AS interval)
                              WHERE id = :id""")
-                    .param("resubmit", c.resubmit()).param("timeout", props.payout().sentTimeout().toSeconds() + " seconds")
-                    .param("id", c.id()).update();
+                    .param("resubmit", claimed.resubmit()).param("timeout", props.payout().sentTimeout().toSeconds() + " seconds")
+                    .param("id", claimed.id()).update();
         }
         return due.stream()
                 .map(c -> new Claimed(c.id(), c.merchantId(), c.amount(), c.bankCode(), c.accountNo(), c.resubmit(),
@@ -159,43 +161,43 @@ public class PayoutService {
                 .toList();
     }
 
-    private String apply(Claimed c, BankResult r) {
+    private String apply(Claimed claimed, BankResult result) {
         String current = jdbc.sql("SELECT status FROM payouts WHERE id = :id FOR UPDATE")
-                .param("id", c.id()).query(String.class).single();
+                .param("id", claimed.id()).query(String.class).single();
         if (!"SENT".equals(current)) {
             return current;   // someone else already resolved it
         }
-        switch (r.status()) {
+        switch (result.status()) {
             case CONFIRMED -> {
                 jdbc.sql("""
                                 UPDATE payouts SET status = 'CONFIRMED', bank_reference = :ref, confirmed_at = now(),
                                                    last_error = NULL WHERE id = :id""")
-                        .param("ref", r.bankReference()).param("id", c.id()).update();
+                        .param("ref", result.bankReference()).param("id", claimed.id()).update();
                 jdbc.sql("UPDATE merchant_settlements SET status = 'PAID' WHERE payout_id = :id")
-                        .param("id", c.id()).update();
-                outboxRepository.append("PAYOUT", c.id(), "PAYOUT_CONFIRMED",
-                        Map.of("payoutId", c.id(), "merchantId", c.merchantId(), "amount", c.amount(),
-                                "bankReference", String.valueOf(r.bankReference())));
+                        .param("id", claimed.id()).update();
+                outboxRepository.append("PAYOUT", claimed.id(), "PAYOUT_CONFIRMED",
+                        Map.of("payoutId", claimed.id(), "merchantId", claimed.merchantId(), "amount", claimed.amount(),
+                                "bankReference", String.valueOf(result.bankReference())));
                 return "CONFIRMED";
             }
             case PENDING -> {
                 jdbc.sql("""
                                 UPDATE payouts SET bank_reference = :ref,
                                        next_attempt_at = now() + CAST(:poll AS interval) WHERE id = :id""")
-                        .param("ref", r.bankReference()).param("poll", props.payout().pollDelay().toSeconds() + " seconds")
-                        .param("id", c.id()).update();
+                        .param("ref", result.bankReference()).param("poll", props.payout().pollDelay().toSeconds() + " seconds")
+                        .param("id", claimed.id()).update();
                 return "SENT";
             }
             default -> {
-                if (c.attempts() >= props.payout().maxAttempts()) {
-                    cancel(c, r.error());
+                if (claimed.attempts() >= props.payout().maxAttempts()) {
+                    cancel(claimed, result.error());
                     return "CANCELLED";
                 }
                 jdbc.sql("""
                                 UPDATE payouts SET status = 'FAILED', last_error = :err,
                                        next_attempt_at = now() + CAST(:backoff AS interval) WHERE id = :id""")
-                        .param("err", r.error()).param("backoff", props.payout().retryBackoff().toSeconds() + " seconds")
-                        .param("id", c.id()).update();
+                        .param("err", result.error()).param("backoff", props.payout().retryBackoff().toSeconds() + " seconds")
+                        .param("id", claimed.id()).update();
                 return "FAILED";
             }
         }
@@ -204,19 +206,19 @@ public class PayoutService {
     /**
      * Gives the money back to MERCHANT_AVAILABLE; the next settlement sweep pays it again.
      */
-    private void cancel(Claimed c, String error) {
+    private void cancel(Claimed claimed, String error) {
         jdbc.sql("UPDATE payouts SET status = 'CANCELLED', last_error = :err WHERE id = :id")
-                .param("err", error).param("id", c.id()).update();
+                .param("err", error).param("id", claimed.id()).update();
         String cur = props.currency();
-        long available = accountRepository.merchantAccount(c.merchantId(), AccountType.MERCHANT_AVAILABLE, cur).id();
-        long clearing = accountRepository.systemBucket(AccountType.BANK_PAYOUT_CLEARING, cur, c.merchantId());
-        ledgerService.post(LedgerService.SRC_PAYOUT, c.id(), null,
-                List.of(Leg.debit(clearing, c.amount()), Leg.credit(available, c.amount())));
+        long available = accountRepository.merchantAccount(claimed.merchantId(), MERCHANT_AVAILABLE, cur).id();
+        long clearing = accountRepository.systemBucket(BANK_PAYOUT_CLEARING, cur, claimed.merchantId());
+        ledgerService.post(SRC_PAYOUT, claimed.id(), null,
+                List.of(Leg.debit(clearing, claimed.amount()), Leg.credit(available, claimed.amount())));
         jdbc.sql("UPDATE merchant_settlements SET status = 'POSTED', payout_id = NULL WHERE payout_id = :id")
-                .param("id", c.id()).update();
-        outboxRepository.append("PAYOUT", c.id(), "PAYOUT_CANCELLED",
-                Map.of("payoutId", c.id(), "merchantId", c.merchantId(), "amount", c.amount(),
+                .param("id", claimed.id()).update();
+        outboxRepository.append("PAYOUT", claimed.id(), "PAYOUT_CANCELLED",
+                Map.of("payoutId", claimed.id(), "merchantId", claimed.merchantId(), "amount", claimed.amount(),
                         "error", String.valueOf(error)));
-        log.error("Payout {} cancelled after {} attempts: {}", c.id(), c.attempts(), error);
+        log.error("Payout {} cancelled after {} attempts: {}", claimed.id(), claimed.attempts(), error);
     }
 }

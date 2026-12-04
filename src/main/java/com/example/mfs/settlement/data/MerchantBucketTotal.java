@@ -5,7 +5,7 @@ import java.math.BigDecimal;
 /**
  * Per pending bucket and side of to_seq: what the merchant's rows after from_seq hold.
  */
-public record BucketTotal(
+public record MerchantBucketTotal(
         long bucket,
         boolean due,
         BigDecimal sales,

@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class UuidV7GeneratorTest {
 
-    private final UuidV7Generator gen = new UuidV7Generator();
+    private final UuidV7Generator uuidV7Generator = new UuidV7Generator();
 
     /**
      * PostgreSQL orders uuids byte-wise, i.e. as unsigned 128-bit numbers.
@@ -26,7 +26,7 @@ class UuidV7GeneratorTest {
 
     @Test
     void versionAndVariant() {
-        UUID id = gen.nextId();
+        UUID id = uuidV7Generator.nextId();
         assertThat(id.version()).isEqualTo(7);
         assertThat(id.variant()).isEqualTo(2);
     }
@@ -35,7 +35,7 @@ class UuidV7GeneratorTest {
     void strictlyIncreasingAndUniqueWithinOneJvm() {
         List<UUID> ids = new ArrayList<>();
         for (int i = 0; i < 100_000; i++) {   // many per millisecond: exercises the counter and its overflow
-            ids.add(gen.nextId());
+            ids.add(uuidV7Generator.nextId());
         }
         for (int i = 1; i < ids.size(); i++) {
             assertThat(pgCompare(ids.get(i - 1), ids.get(i))).isNegative();
@@ -46,7 +46,7 @@ class UuidV7GeneratorTest {
     @Test
     void timestampAndLowerBound() {
         Instant before = Instant.now();
-        UUID id = gen.nextId();
+        UUID id = uuidV7Generator.nextId();
         Instant ts = UuidV7Generator.timestamp(id);
 
         assertThat(ts).isBetween(before.minusMillis(1), Instant.now().plusMillis(5));

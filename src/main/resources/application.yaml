@@ -37,8 +37,8 @@ mfs:
     # merchant's transaction, so keep this below the connection pool size (Hikari default 10).
     parallelism: 4
   payout:
-    poll-delay: 30m
-    batch-size: 50
+    poll-delay: 30s
+    batch-size: 100
     max-attempts: 5
     retry-backoff: 5m
     sent-timeout: 10m            # SENT longer than this => ask the bank for status

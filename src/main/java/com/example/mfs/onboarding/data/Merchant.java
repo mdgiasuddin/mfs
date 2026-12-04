@@ -1,5 +1,7 @@
 package com.example.mfs.onboarding.data;
 
+import org.springframework.util.StringUtils;
+
 import java.math.BigDecimal;
 
 public record Merchant(
@@ -20,8 +22,7 @@ public record Merchant(
     }
 
     public boolean hasPayoutDetails() {
-        return payoutBankCode != null && !payoutBankCode.isBlank()
-                && payoutAccountNo != null && !payoutAccountNo.isBlank();
+        return StringUtils.hasText(payoutBankCode) && StringUtils.hasText(payoutAccountNo);
     }
 
     /**

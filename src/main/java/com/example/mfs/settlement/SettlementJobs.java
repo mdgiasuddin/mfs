@@ -33,9 +33,7 @@ public class SettlementJobs {
         settlementService.run(LocalDate.now(props.zone()));
     }
 
-
     @Scheduled(fixedDelayString = "${mfs.payout.poll-delay}")
-    @SchedulerLock(name = "payout-worker", lockAtMostFor = "PT30M", lockAtLeastFor = "PT20S")
     public void payoutWorker() {
         payoutService.processDue();
     }

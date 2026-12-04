@@ -3,7 +3,6 @@ package com.example.mfs;
 import com.example.mfs.balance.BalanceService;
 import com.example.mfs.balance.data.AgentBalance;
 import com.example.mfs.common.ApiException;
-import com.example.mfs.ledger.data.AccountType;
 import com.example.mfs.onboarding.data.AgentResponse;
 import com.example.mfs.onboarding.data.CustomerResponse;
 import com.example.mfs.payment.data.CashInRequest;
@@ -11,12 +10,10 @@ import com.example.mfs.payment.data.CashOutRequest;
 import com.example.mfs.payment.data.PaymentResponse;
 import com.example.mfs.settlement.SettlementService;
 import com.example.mfs.settlement.data.CheckResult;
-import com.example.mfs.settlement.data.Result;
 import com.example.mfs.settlement.data.RunSummary;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 
@@ -29,16 +26,22 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
+import static com.example.mfs.ledger.data.AccountType.FEE_REVENUE;
+import static com.example.mfs.ledger.data.AccountType.FLOAT;
+import static com.example.mfs.settlement.data.Result.POSTED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.http.HttpStatus.CONFLICT;
+import static org.springframework.http.HttpStatus.CREATED;
+import static org.springframework.http.HttpStatus.NOT_FOUND;
 
 @AutoConfigureMockMvc
 class AgentFlowTest extends IntegrationTest {
 
     @Autowired
-    SettlementService settlement;
+    SettlementService settlementService;
     @Autowired
-    BalanceService balances;
+    BalanceService balanceService;
     @Autowired
     MockMvcTester mvc;
 
@@ -51,7 +54,7 @@ class AgentFlowTest extends IntegrationTest {
     }
 
     private PaymentResponse cashOut(CustomerResponse c, AgentResponse a, String amount) {
-        return payments.cashOut(key(), new CashOutRequest(c.customerId(), a.agentCode(), amt(amount)));
+        return paymentService.cashOut(key(), new CashOutRequest(c.customerId(), a.agentCode(), amt(amount)));
     }
 
     @Test
@@ -60,11 +63,11 @@ class AgentFlowTest extends IntegrationTest {
         CustomerResponse alice = customer("0");
         floatIn(agent, "5000.00");
         assertThat(agentWallet(agent)).isEqualByComparingTo("5000.00");
-        assertThat(systemBalance(AccountType.FLOAT)).isEqualByComparingTo("-5000.00");
+        assertThat(systemBalance(FLOAT)).isEqualByComparingTo("-5000.00");
 
         String k = key();
-        PaymentResponse in = payments.cashIn(k, agent.agentId(), new CashInRequest(alice.msisdn(), amt("1200.00")));
-        PaymentResponse replay = payments.cashIn(k, agent.agentId(), new CashInRequest(alice.msisdn(), amt("1200.00")));
+        PaymentResponse in = paymentService.cashIn(k, agent.agentId(), new CashInRequest(alice.msisdn(), amt("1200.00")));
+        PaymentResponse replay = paymentService.cashIn(k, agent.agentId(), new CashInRequest(alice.msisdn(), amt("1200.00")));
 
         assertThat(replay.transactionId()).isEqualTo(in.transactionId());
         assertThat(in.txnType()).isEqualTo("CASH_IN");
@@ -73,10 +76,10 @@ class AgentFlowTest extends IntegrationTest {
         assertThat(in.agentId()).isEqualTo(agent.agentId());
         assertThat(agentWallet(agent)).isEqualByComparingTo("3800.00");
         assertThat(walletBalance(alice.customerId())).isEqualByComparingTo("1200.00");
-        assertThat(systemBalance(AccountType.FEE_REVENUE)).isEqualByComparingTo("0");
+        assertThat(systemBalance(FEE_REVENUE)).isEqualByComparingTo("0");
 
         // The agent can't hand out more e-money than its float.
-        assertThatThrownBy(() -> payments.cashIn(key(), agent.agentId(), new CashInRequest(alice.msisdn(), amt("3800.01"))))
+        assertThatThrownBy(() -> paymentService.cashIn(key(), agent.agentId(), new CashInRequest(alice.msisdn(), amt("3800.01"))))
                 .isInstanceOf(ApiException.class).extracting("code").isEqualTo("INSUFFICIENT_FUNDS");
         assertLedgerConsistent();
     }
@@ -100,14 +103,14 @@ class AgentFlowTest extends IntegrationTest {
         assertThat(jdbc.sql("SELECT agent_commission FROM transactions WHERE id = :id")
                 .param("id", out.transactionId()).query(BigDecimal.class).single()).isEqualByComparingTo("7.40");
 
-        AgentBalance before = balances.agent(agent.agentId());
+        AgentBalance before = balanceService.agent(agent.agentId());
         assertThat(before.balance()).isEqualByComparingTo("1000.00");
         assertThat(before.unsettledCharges()).isEqualByComparingTo("18.50");
         assertThat(before.pendingCommission()).isEqualByComparingTo("7.40");
 
-        RunSummary summary = settlement.run(today());
+        RunSummary summary = settlementService.run(today());
 
-        assertThat(summary.agentOutcomes()).containsEntry(Result.POSTED, 1);
+        assertThat(summary.agentOutcomes()).containsEntry(POSTED, 1);
         assertThat(summary.run().status()).isEqualTo("COMPLETED");
         assertThat(summary.run().agentsDone()).isEqualTo(1);
         assertThat(summary.run().agentChargeTotal()).isEqualByComparingTo("18.50");
@@ -122,23 +125,23 @@ class AgentFlowTest extends IntegrationTest {
 
         assertThat(feePending(agent)).isEqualByComparingTo("0");
         assertThat(agentWallet(agent)).isEqualByComparingTo("1007.40");
-        assertThat(systemBalance(AccountType.FEE_REVENUE)).isEqualByComparingTo("11.10");
-        AgentBalance after = balances.agent(agent.agentId());
+        assertThat(systemBalance(FEE_REVENUE)).isEqualByComparingTo("11.10");
+        AgentBalance after = balanceService.agent(agent.agentId());
         assertThat(after.unsettledCharges()).isEqualByComparingTo("0");
         assertThat(after.pendingCommission()).isEqualByComparingTo("0");
 
         // Rerun is a no-op.
-        RunSummary again = settlement.run(today());
+        RunSummary again = settlementService.run(today());
         assertThat(again.agentOutcomes()).isEmpty();
         assertThat(agentWallet(agent)).isEqualByComparingTo("1007.40");
 
         // A later cash-out is settled by the next run, in a range that starts where this one ended.
         cashOut(alice, agent, "500.00");          // charge 9.25 -> agent 3.70, system 5.55
-        RunSummary tomorrow = settlement.run(today().plusDays(1));
-        assertThat(tomorrow.agentOutcomes()).containsEntry(Result.POSTED, 1);
+        RunSummary tomorrow = settlementService.run(today().plusDays(1));
+        assertThat(tomorrow.agentOutcomes()).containsEntry(POSTED, 1);
         assertThat(tomorrow.checks()).allMatch(CheckResult::passed);
         assertThat(agentWallet(agent)).isEqualByComparingTo("1511.10");    // 1007.40 + 500 + 3.70
-        assertThat(systemBalance(AccountType.FEE_REVENUE)).isEqualByComparingTo("16.65");
+        assertThat(systemBalance(FEE_REVENUE)).isEqualByComparingTo("16.65");
         assertThat(jdbc.sql("""
                         SELECT COUNT(*) FROM agent_settlements a JOIN agent_settlements b
                           ON b.agent_id = a.agent_id AND b.from_seq = a.to_seq""")
@@ -155,9 +158,9 @@ class AgentFlowTest extends IntegrationTest {
         // 1000 + 18.50 > 1000: declined, recorded, replayed.
         String k = key();
         CashOutRequest req = new CashOutRequest(alice.customerId(), agent.agentCode(), amt("1000.00"));
-        assertThatThrownBy(() -> payments.cashOut(k, req))
+        assertThatThrownBy(() -> paymentService.cashOut(k, req))
                 .isInstanceOf(ApiException.class).extracting("code").isEqualTo("INSUFFICIENT_FUNDS");
-        assertThatThrownBy(() -> payments.cashOut(k, req))
+        assertThatThrownBy(() -> paymentService.cashOut(k, req))
                 .isInstanceOf(ApiException.class).extracting("code").isEqualTo("INSUFFICIENT_FUNDS");
         assertThat(jdbc.sql("SELECT COUNT(*) FROM transactions WHERE txn_type = 'CASH_OUT' AND status = 'FAILED'")
                 .query(Long.class).single()).isEqualTo(1);
@@ -169,7 +172,7 @@ class AgentFlowTest extends IntegrationTest {
         assertThat(feePending(agent)).isEqualByComparingTo("18.15");
 
         // The failed row is not settled.
-        RunSummary summary = settlement.run(today());
+        RunSummary summary = settlementService.run(today());
         assertThat(summary.checks()).allMatch(CheckResult::passed);
         assertThat(jdbc.sql("SELECT txn_count FROM agent_settlements").query(Integer.class).single()).isEqualTo(1);
         assertLedgerConsistent();
@@ -182,10 +185,10 @@ class AgentFlowTest extends IntegrationTest {
         CustomerResponse alice = customer("100.00");
 
         assertThat(cashOut(alice, agent, "50.00").fee()).isEqualByComparingTo("10.00");
-        settlement.run(today());
+        settlementService.run(today());
 
         assertThat(agentWallet(agent)).isEqualByComparingTo("50.00");
-        assertThat(systemBalance(AccountType.FEE_REVENUE)).isEqualByComparingTo("10.00");
+        assertThat(systemBalance(FEE_REVENUE)).isEqualByComparingTo("10.00");
         assertLedgerConsistent();
     }
 
@@ -209,9 +212,9 @@ class AgentFlowTest extends IntegrationTest {
 
         assertThatThrownBy(() -> cashOut(alice, agent, "10.00"))
                 .isInstanceOf(ApiException.class).extracting("code").isEqualTo("AGENT_NOT_ACTIVE");
-        assertThatThrownBy(() -> payments.cashIn(key(), agent.agentId(), new CashInRequest(alice.msisdn(), amt("1"))))
+        assertThatThrownBy(() -> paymentService.cashIn(key(), agent.agentId(), new CashInRequest(alice.msisdn(), amt("1"))))
                 .isInstanceOf(ApiException.class).extracting("code").isEqualTo("AGENT_NOT_ACTIVE");
-        assertThatThrownBy(() -> payments.cashOut(key(), new CashOutRequest(alice.customerId(), "NOPE", amt("1"))))
+        assertThatThrownBy(() -> paymentService.cashOut(key(), new CashOutRequest(alice.customerId(), "NOPE", amt("1"))))
                 .isInstanceOf(ApiException.class).extracting("code").isEqualTo("AGENT_NOT_FOUND");
     }
 
@@ -233,7 +236,7 @@ class AgentFlowTest extends IntegrationTest {
 
         assertThat(agentWallet(agent)).isEqualByComparingTo("1000.00");
         assertThat(feePending(agent)).isEqualByComparingTo("18.50");   // 10 x 1.85
-        RunSummary summary = settlement.run(today());
+        RunSummary summary = settlementService.run(today());
         assertThat(summary.checks()).allMatch(CheckResult::passed);
         assertThat(agentWallet(agent)).isEqualByComparingTo("1007.40");
         assertLedgerConsistent();
@@ -252,7 +255,7 @@ class AgentFlowTest extends IntegrationTest {
             CustomerResponse c = customers.get(i);
             tasks.add(() -> cashOut(c, agent, "100.00"));
             if (i == 10) {
-                tasks.add(() -> settlement.run(today()));
+                tasks.add(() -> settlementService.run(today()));
             }
         }
         try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
@@ -261,12 +264,12 @@ class AgentFlowTest extends IntegrationTest {
             }
         }
         // Whatever today's run did not cover is picked up by the next one.
-        RunSummary next = settlement.run(today().plusDays(1));
+        RunSummary next = settlementService.run(today().plusDays(1));
         assertThat(next.checks()).allMatch(CheckResult::passed);
 
         assertThat(feePending(agent)).isEqualByComparingTo("0");
         assertThat(agentWallet(agent)).isEqualByComparingTo("2014.80");                 // 20 x (100 + 0.74)
-        assertThat(systemBalance(AccountType.FEE_REVENUE)).isEqualByComparingTo("22.20"); // 20 x 1.11
+        assertThat(systemBalance(FEE_REVENUE)).isEqualByComparingTo("22.20"); // 20 x 1.11
         assertThat(jdbc.sql("SELECT COALESCE(SUM(txn_count), 0) FROM agent_settlements").query(Long.class).single())
                 .isEqualTo(20);
         assertThat(jdbc.sql("SELECT COUNT(*) FROM reconciliation_reports WHERE NOT passed").query(Long.class).single())
@@ -283,7 +286,7 @@ class AgentFlowTest extends IntegrationTest {
         // Simulate drift: a balance edit outside the ledger.
         jdbc.sql("UPDATE accounts SET balance = balance + 1 WHERE id = :id").param("id", agent.feePendingAccountId()).update();
 
-        RunSummary summary = settlement.run(today());
+        RunSummary summary = settlementService.run(today());
 
         assertThat(summary.run().status()).isEqualTo("PARTIAL");
         assertThat(summary.run().agentsFailed()).isEqualTo(1);
@@ -321,23 +324,23 @@ class AgentFlowTest extends IntegrationTest {
         String json = MediaType.APPLICATION_JSON_VALUE;
         assertThat(mvc.post().uri("/api/v1/admin/cash-out-fee-rules").contentType(json)
                 .content("{\"effectiveFrom\":\"2020-01-01\",\"feeBps\":185,\"agentShareBps\":4000}"))
-                .hasStatus(HttpStatus.CREATED);
+                .hasStatus(CREATED);
         assertThat(mvc.post().uri("/api/v1/agents").contentType(json)
                 .content("{\"agentCode\":\"AG1\",\"msisdn\":\"01900000001\",\"name\":\"Agent One\"}"))
-                .hasStatus(HttpStatus.CREATED);
+                .hasStatus(CREATED);
         long agentId = jdbc.sql("SELECT id FROM agents WHERE agent_code = 'AG1'").query(Long.class).single();
         CustomerResponse alice = customer("0");
 
         assertThat(mvc.post().uri("/api/v1/admin/agent-float").contentType(json).header("Idempotency-Key", "f-1")
                 .content("{\"agentId\":" + agentId + ",\"amount\":5000}"))
-                .hasStatus(HttpStatus.CREATED);
+                .hasStatus(CREATED);
         assertThat(mvc.post().uri("/api/v1/agents/{id}/cash-in", agentId).contentType(json)
                 .header("Idempotency-Key", "ci-1")
                 .content("{\"customerMsisdn\":\"" + alice.msisdn() + "\",\"amount\":2000}"))
-                .hasStatus(HttpStatus.CREATED);
+                .hasStatus(CREATED);
         assertThat(mvc.post().uri("/api/v1/payments/cash-out").contentType(json).header("Idempotency-Key", "co-1")
                 .content("{\"payerCustomerId\":" + alice.customerId() + ",\"agentCode\":\"AG1\",\"amount\":1000}"))
-                .hasStatus(HttpStatus.CREATED).bodyJson()
+                .hasStatus(CREATED).bodyJson()
                 .hasPathSatisfying("$.fee", v -> v.assertThat().isEqualTo(18.5))
                 .hasPathSatisfying("$.totalAmount", v -> v.assertThat().isEqualTo(1018.5));
 
@@ -346,11 +349,11 @@ class AgentFlowTest extends IntegrationTest {
                 .hasPathSatisfying("$.balance", v -> v.assertThat().isEqualTo(4000.0))   // 5000 - 2000 + 1000
                 .hasPathSatisfying("$.unsettledCharges", v -> v.assertThat().isEqualTo(18.5))
                 .hasPathSatisfying("$.pendingCommission", v -> v.assertThat().isEqualTo(7.4));
-        assertThat(mvc.get().uri("/api/v1/agents/999999/balance")).hasStatus(HttpStatus.NOT_FOUND)
+        assertThat(mvc.get().uri("/api/v1/agents/999999/balance")).hasStatus(NOT_FOUND)
                 .bodyJson().hasPathSatisfying("$.code", v -> v.assertThat().isEqualTo("AGENT_NOT_FOUND"));
         assertThat(mvc.post().uri("/api/v1/agents").contentType(json)
                 .content("{\"agentCode\":\"AG1\",\"msisdn\":\"01900000002\",\"name\":\"Dup\"}"))
-                .hasStatus(HttpStatus.CONFLICT);
+                .hasStatus(CONFLICT);
         assertLedgerConsistent();
     }
 }

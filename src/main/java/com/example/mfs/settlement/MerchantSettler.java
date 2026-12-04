@@ -5,16 +5,17 @@ import com.example.mfs.common.UuidV7Generator;
 import com.example.mfs.config.MfsProperties;
 import com.example.mfs.ledger.AccountRepository;
 import com.example.mfs.ledger.LedgerService;
-import com.example.mfs.ledger.data.AccountType;
 import com.example.mfs.ledger.data.Leg;
 import com.example.mfs.onboarding.MerchantRepository;
 import com.example.mfs.onboarding.data.Merchant;
 import com.example.mfs.outbox.OutboxRepository;
 import com.example.mfs.payout.PayoutService;
 import com.example.mfs.settlement.data.Breakdown;
-import com.example.mfs.settlement.data.BucketTotal;
+import com.example.mfs.settlement.data.Cursor;
 import com.example.mfs.settlement.data.FeeRule;
+import com.example.mfs.settlement.data.MerchantBucketTotal;
 import com.example.mfs.settlement.data.MerchantOutcome;
+import com.example.mfs.settlement.data.MerchantTotal;
 import com.example.mfs.settlement.data.SettlementRun;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -31,10 +32,15 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import static com.example.mfs.ledger.data.AccountType.FEE_REVENUE;
+import static com.example.mfs.ledger.data.AccountType.MERCHANT_AVAILABLE;
+import static com.example.mfs.ledger.data.AccountType.MERCHANT_RESERVE;
+import static com.example.mfs.ledger.data.AccountType.TAX_PAYABLE;
 import static com.example.mfs.settlement.data.Result.ALREADY_SETTLED;
 import static com.example.mfs.settlement.data.Result.HELD;
 import static com.example.mfs.settlement.data.Result.NOTHING_TO_SETTLE;
 import static com.example.mfs.settlement.data.Result.POSTED;
+import static java.math.BigDecimal.ZERO;
 
 /**
  * Settles one merchant for one run, in one DB transaction. Safe to call repeatedly, and safe to
@@ -60,28 +66,6 @@ import static com.example.mfs.settlement.data.Result.POSTED;
  */
 @Component
 public class MerchantSettler {
-
-    /**
-     * Totals over the due buckets.
-     */
-    private record Totals(BigDecimal gross, int sales, BigDecimal refund, int rows) {
-        static Totals of(List<BucketTotal> buckets) {
-            BigDecimal gross = BigDecimal.ZERO;
-            BigDecimal refund = BigDecimal.ZERO;
-            long sales = 0;
-            long rows = 0;
-            for (BucketTotal b : buckets) {
-                gross = gross.add(b.sales());
-                refund = refund.add(b.refunds());
-                sales += b.saleCount();
-                rows += b.rows();
-            }
-            return new Totals(gross, Math.toIntExact(sales), refund, Math.toIntExact(rows));
-        }
-    }
-
-    private record Cursor(long toSeq, OffsetDateTime cutoffAt) {
-    }
 
     /**
      * Matches the predicate of idx_txn_settleable, so these reads are index-only.
@@ -151,7 +135,7 @@ public class MerchantSettler {
                          WHERE merchant_id = :m AND account_type = 'MERCHANT_PENDING' AND bucket_no IS NOT NULL
                          ORDER BY id FOR UPDATE""")
                 .param("m", merchantId).query(BigDecimal.class).list().stream()
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+                .reduce(ZERO, BigDecimal::add);
 
         Optional<UUID> existing = jdbc.sql("SELECT id FROM merchant_settlements WHERE merchant_id = :m AND settlement_date = :d")
                 .param("m", merchantId).param("d", run.settlementDate()).query(UUID.class).optional();
@@ -180,7 +164,7 @@ public class MerchantSettler {
                 .query(Long.class).single();
 
         // d. Everything after fromSeq, per bucket, split into due (<= toSeq) and not yet due.
-        List<BucketTotal> all = jdbc.sql("SELECT"
+        List<MerchantBucketTotal> all = jdbc.sql("SELECT"
                         + " CASE txn_type WHEN 'P2M' THEN payee_account_id ELSE payer_account_id END AS bucket,"
                         + " ledger_seq <= :to AS due,"
                         + " COALESCE(SUM(amount) FILTER (WHERE txn_type = 'P2M'), 0) AS sales,"
@@ -195,7 +179,7 @@ public class MerchantSettler {
                 .list();
 
         // e. Self-check under the locks: the buckets hold exactly the rows after the last range.
-        BigDecimal unsettled = all.stream().map(BucketTotal::net).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal unsettled = all.stream().map(MerchantBucketTotal::net).reduce(ZERO, BigDecimal::add);
         if (unsettled.compareTo(pending) != 0 || all.stream().anyMatch(b -> b.unexpected() > 0)) {
             throw new IllegalStateException("Merchant " + merchantId + ": pending buckets hold " + pending
                     + " but transactions after ledger_seq " + fromSeq + " net to " + unsettled);
@@ -205,16 +189,16 @@ public class MerchantSettler {
         }
 
         // f. Fees on the due rows.
-        List<BucketTotal> due = all.stream().filter(BucketTotal::due).toList();
-        Totals t = Totals.of(due);
+        List<MerchantBucketTotal> due = all.stream().filter(MerchantBucketTotal::due).toList();
+        MerchantTotal total = new MerchantTotal(due);
         FeeRule rule = feeRule(merchantId, run);
-        Breakdown b = FeeCalculator.compute(t.gross(), t.sales(), t.refund(), rule, merchant.reserveBps());
+        Breakdown b = FeeCalculator.compute(total.gross(), total.sales(), total.refund(), rule, merchant.reserveBps());
 
         // g. Negative net: record the HELD day, post nothing. The range is not consumed, so the
         //    debt is netted against the next run's sales.
         UUID msId = uuidV7Generator.nextId();
         if (b.negative()) {
-            if (!insertSettlement(msId, run, merchantId, t, b, rule, fromSeq, toSeq, cutoff, scanFrom, "HELD")) {
+            if (!insertSettlement(msId, run, merchantId, total, b, rule, fromSeq, toSeq, cutoff, scanFrom, "HELD")) {
                 return new MerchantOutcome(ALREADY_SETTLED, null, null, null);
             }
             outboxRepository.append("SETTLEMENT", msId, "SETTLEMENT_HELD", Map.of(
@@ -224,14 +208,14 @@ public class MerchantSettler {
         }
 
         // h. Record the range.
-        if (!insertSettlement(msId, run, merchantId, t, b, rule, fromSeq, toSeq, cutoff, scanFrom, "POSTED")) {
+        if (!insertSettlement(msId, run, merchantId, total, b, rule, fromSeq, toSeq, cutoff, scanFrom, "POSTED")) {
             return new MerchantOutcome(ALREADY_SETTLED, null, null, null);
         }
 
         // i. Ledger: drain buckets -> available / fee / tax / reserve.
         String cur = props.currency();
         List<Leg> legs = new ArrayList<>();
-        for (BucketTotal bt : due) {
+        for (MerchantBucketTotal bt : due) {
             BigDecimal net = bt.net();
             if (net.signum() > 0) {
                 legs.add(Leg.debit(bt.bucket(), net));
@@ -239,11 +223,12 @@ public class MerchantSettler {
                 legs.add(Leg.credit(bt.bucket(), net.negate()));   // bucket held more refunds than sales
             }
         }
-        long available = accountRepository.merchantAccount(merchantId, AccountType.MERCHANT_AVAILABLE, cur).id();
+
+        long available = accountRepository.merchantAccount(merchantId, MERCHANT_AVAILABLE, cur).id();
         legs.add(Leg.credit(available, b.net()));
-        legs.add(Leg.credit(accountRepository.systemBucket(AccountType.FEE_REVENUE, cur, merchantId), b.fee()));
-        legs.add(Leg.credit(accountRepository.systemBucket(AccountType.TAX_PAYABLE, cur, merchantId), b.tax()));
-        legs.add(Leg.credit(accountRepository.merchantAccount(merchantId, AccountType.MERCHANT_RESERVE, cur).id(), b.reserve()));
+        legs.add(Leg.credit(accountRepository.systemBucket(FEE_REVENUE, cur, merchantId), b.fee()));
+        legs.add(Leg.credit(accountRepository.systemBucket(TAX_PAYABLE, cur, merchantId), b.tax()));
+        legs.add(Leg.credit(accountRepository.merchantAccount(merchantId, MERCHANT_RESERVE, cur).id(), b.reserve()));
         // All legs can be zero (e.g. a sale fully refunded within the same bucket, no fees).
         if (legs.stream().anyMatch(l -> l.amount().signum() != 0)) {
             ledgerService.post(LedgerService.SRC_SETTLEMENT, msId, null, legs);
@@ -256,15 +241,15 @@ public class MerchantSettler {
         outboxRepository.append("SETTLEMENT", msId, "SETTLEMENT_POSTED", Map.ofEntries(
                 Map.entry("settlementId", msId), Map.entry("merchantId", merchantId),
                 Map.entry("settlementDate", run.settlementDate().toString()),
-                Map.entry("fromSeq", fromSeq), Map.entry("toSeq", toSeq), Map.entry("txnCount", t.rows()),
+                Map.entry("fromSeq", fromSeq), Map.entry("toSeq", toSeq), Map.entry("txnCount", total.rows()),
                 Map.entry("grossAmount", b.gross()), Map.entry("refundAmount", b.refund()),
                 Map.entry("feeAmount", b.fee()), Map.entry("taxAmount", b.tax()),
                 Map.entry("reserveAmount", b.reserve()), Map.entry("netAmount", b.net())));
         return new MerchantOutcome(POSTED, msId, b, payoutId);
     }
 
-    private static BucketTotal bucketTotal(ResultSet rs) throws SQLException {
-        return new BucketTotal(rs.getLong("bucket"), rs.getBoolean("due"), rs.getBigDecimal("sales"),
+    private static MerchantBucketTotal bucketTotal(ResultSet rs) throws SQLException {
+        return new MerchantBucketTotal(rs.getLong("bucket"), rs.getBoolean("due"), rs.getBigDecimal("sales"),
                 rs.getLong("sale_count"), rs.getBigDecimal("refunds"), rs.getLong("n"), rs.getLong("unexpected"));
     }
 
@@ -282,9 +267,11 @@ public class MerchantSettler {
     /**
      * False if a row for (merchant, date) already exists (concurrent / repeated run).
      */
-    private boolean insertSettlement(UUID id, SettlementRun run, long merchantId, Totals t, Breakdown b, FeeRule rule,
-                                     long fromSeq, long toSeq, OffsetDateTime cutoff, OffsetDateTime scanFrom,
-                                     String status) {
+    private boolean insertSettlement(
+            UUID id, SettlementRun run, long merchantId, MerchantTotal t,
+            Breakdown b, FeeRule rule, long fromSeq, long toSeq,
+            OffsetDateTime cutoff, OffsetDateTime scanFrom, String status
+    ) {
         return jdbc.sql("""
                         INSERT INTO merchant_settlements (id, run_id, merchant_id, settlement_date, txn_count, gross_amount,
                                     refund_amount, fee_amount, tax_amount, reserve_amount, net_amount, fee_rule_id,

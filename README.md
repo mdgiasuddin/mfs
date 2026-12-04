@@ -965,3 +965,8 @@ These are enforced by PostgreSQL itself, independently of the application.
   steps are idempotent; only `merchants_failed` may be undercounted. Add ShedLock if needed.
 - **Stuck cancellations:** after a payout is cancelled, the money is re-swept only by the
   merchant's next POSTED settlement. A merchant with no new sales needs a manual payout.
+
+## Project Setup
+
+- Run `docker compose up -d` to set up the database.
+- Run the application.

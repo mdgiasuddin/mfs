@@ -25,9 +25,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class PartitioningTest extends IntegrationTest {
 
     @Autowired
-    TransactionTemplate tx;
+    TransactionTemplate transactionTemplate;
     @Autowired
-    UuidV7Generator ids;
+    UuidV7Generator uuidV7Generator;
 
     private static String dayPartition(String table, Instant at) {
         return table + "_" + LocalDate.ofInstant(at, ZoneOffset.UTC).format(DateTimeFormatter.BASIC_ISO_DATE);
@@ -47,7 +47,7 @@ class PartitioningTest extends IntegrationTest {
     void transactionLandsInItsUtcDayPartitionAndIdLookupPrunes() {
         CustomerResponse buyer = customer("100.00");
         MerchantResponse shop = merchant("T+0", 0, "0", 0, 0, "0");
-        PaymentResponse sale = payments.p2m(key(), new P2mRequest(buyer.customerId(), shop.merchantCode(), amt("10")));
+        PaymentResponse sale = paymentService.p2m(key(), new P2mRequest(buyer.customerId(), shop.merchantCode(), amt("10")));
         Instant ts = UuidV7Generator.timestamp(sale.transactionId());
 
         assertThat(sale.createdAt().toInstant()).isEqualTo(ts);   // created_at is derived from the id
@@ -66,12 +66,12 @@ class PartitioningTest extends IntegrationTest {
     void refundMustBeNewerThanItsOriginal() {
         CustomerResponse buyer = customer("100.00");
         MerchantResponse shop = merchant("T+0", 0, "0", 0, 0, "0");
-        PaymentResponse sale = payments.p2m(key(), new P2mRequest(buyer.customerId(), shop.merchantCode(), amt("10")));
-        payments.refund(key(), shop.merchantId(), new RefundRequest(sale.transactionId(), amt("4")));
+        PaymentResponse sale = paymentService.p2m(key(), new P2mRequest(buyer.customerId(), shop.merchantCode(), amt("10")));
+        paymentService.refund(key(), shop.merchantId(), new RefundRequest(sale.transactionId(), amt("4")));
 
         // refundedTotal() prunes with id > original id; the CHECK keeps that safe.
         UUID olderThanSale = UuidV7Generator.lowerBound(UuidV7Generator.timestamp(sale.transactionId()));
-        long bucket = accounts.pendingBuckets(shop.merchantId(), "BDT").getFirst().id();
+        long bucket = accountRepository.pendingBuckets(shop.merchantId(), "BDT").getFirst().id();
         assertThatThrownBy(() -> jdbc.sql("""
                         INSERT INTO transactions (id, txn_ref, txn_type, status, payer_account_id, payee_account_id,
                                                   merchant_id, amount, related_txn_id)
@@ -86,10 +86,10 @@ class PartitioningTest extends IntegrationTest {
     @Test
     void unbalancedPostingIsRejectedAtCommit() {
         long wallet = customer("0").walletAccountId();
-        assertThatThrownBy(() -> tx.executeWithoutResult(s -> jdbc.sql("""
+        assertThatThrownBy(() -> transactionTemplate.executeWithoutResult(s -> jdbc.sql("""
                         INSERT INTO ledger_entries (source_type, source_id, account_id, direction, amount, balance_after)
                         VALUES ('ADJUSTMENT', :sid, :acc, 'C', 5, 5)""")
-                .param("sid", ids.nextId()).param("acc", wallet).update()))
+                .param("sid", uuidV7Generator.nextId()).param("acc", wallet).update()))
                 .rootCause().hasMessageContaining("unbalanced posting");
     }
 

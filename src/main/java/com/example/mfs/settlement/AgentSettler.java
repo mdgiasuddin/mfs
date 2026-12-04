@@ -7,9 +7,9 @@ import com.example.mfs.ledger.AccountRepository;
 import com.example.mfs.ledger.LedgerService;
 import com.example.mfs.ledger.data.Leg;
 import com.example.mfs.outbox.OutboxRepository;
-import com.example.mfs.settlement.data.AgentCursor;
 import com.example.mfs.settlement.data.AgentOutcome;
 import com.example.mfs.settlement.data.AgentTotal;
+import com.example.mfs.settlement.data.Cursor;
 import com.example.mfs.settlement.data.Locked;
 import com.example.mfs.settlement.data.SettlementRun;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -109,13 +109,13 @@ public class AgentSettler {
         }
 
         // b. Where the last range ended; its cutoff minus a day bounds the ids still to read.
-        Optional<AgentCursor> last = jdbc.sql("""
+        Optional<Cursor> last = jdbc.sql("""
                         SELECT to_seq, cutoff_at FROM agent_settlements
                          WHERE agent_id = :a ORDER BY to_seq DESC LIMIT 1""")
                 .param("a", agentId)
-                .query((rs, _) -> new AgentCursor(rs.getLong(1), Sql.odt(rs, "cutoff_at"))).optional();
-        long fromSeq = last.map(AgentCursor::toSeq).orElse(0L);
-        OffsetDateTime scanFrom = last.map(AgentCursor::cutoffAt)
+                .query((rs, _) -> new Cursor(rs.getLong(1), Sql.odt(rs, "cutoff_at"))).optional();
+        long fromSeq = last.map(Cursor::toSeq).orElse(0L);
+        OffsetDateTime scanFrom = last.map(Cursor::cutoffAt)
                 .orElseGet(() -> jdbc.sql("SELECT created_at FROM agents WHERE id = :a").param("a", agentId)
                         .query(OffsetDateTime.class).single())
                 .minusDays(1);

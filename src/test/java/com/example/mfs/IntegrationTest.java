@@ -2,7 +2,6 @@ package com.example.mfs;
 
 import com.example.mfs.config.MfsProperties;
 import com.example.mfs.ledger.AccountRepository;
-import com.example.mfs.ledger.data.AccountType;
 import com.example.mfs.onboarding.OnboardingService;
 import com.example.mfs.onboarding.data.AgentResponse;
 import com.example.mfs.onboarding.data.CreateAgentRequest;
@@ -15,7 +14,6 @@ import com.example.mfs.onboarding.data.MerchantResponse;
 import com.example.mfs.payment.PaymentService;
 import com.example.mfs.payment.data.CashInRequest;
 import com.example.mfs.payment.data.FloatInRequest;
-import com.example.mfs.payout.BankGateway;
 import com.example.mfs.payout.StubBankGateway;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,6 +27,9 @@ import java.time.LocalDate;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static com.example.mfs.ledger.data.AccountType.FLOAT;
+import static com.example.mfs.payout.data.Status.CONFIRMED;
+import static java.math.BigDecimal.ZERO;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -45,28 +46,28 @@ public abstract class IntegrationTest {
     @Autowired
     protected JdbcClient jdbc;
     @Autowired
-    protected OnboardingService onboarding;
+    protected OnboardingService onboardingService;
     @Autowired
-    protected PaymentService payments;
+    protected PaymentService paymentService;
     @Autowired
-    protected AccountRepository accounts;
+    protected AccountRepository accountRepository;
     @Autowired
-    protected StubBankGateway bank;
+    protected StubBankGateway bankGateway;
     @Autowired
     protected MfsProperties props;
 
     /**
      * Agent that funds test customers (float-in + cash-in), created on first use in each test.
      */
-    private AgentResponse fundingAgent;
+    private AgentResponse agentResponse;
 
     @BeforeEach
     void resetDatabase() {
-        fundingAgent = null;
+        agentResponse = null;
         flyway.clean();
         flyway.migrate();
-        bank.reset();
-        bank.setMode(BankGateway.Status.CONFIRMED);
+        bankGateway.reset();
+        bankGateway.setMode(CONFIRMED);
     }
 
     protected static String key() {
@@ -79,53 +80,53 @@ public abstract class IntegrationTest {
 
     protected CustomerResponse customer(String balance) {
         int n = SEQ.incrementAndGet();
-        CustomerResponse c = onboarding.createCustomer(
+        CustomerResponse c = onboardingService.createCustomer(
                 new CreateCustomerRequest("01700" + String.format("%06d", n), "Customer " + n, 1));
         if (new BigDecimal(balance).signum() > 0) {
-            if (fundingAgent == null) {
-                fundingAgent = agent();
+            if (agentResponse == null) {
+                agentResponse = agent();
             }
-            floatIn(fundingAgent, balance);
-            payments.cashIn(key(), fundingAgent.agentId(), new CashInRequest(c.msisdn(), amt(balance)));
+            floatIn(agentResponse, balance);
+            paymentService.cashIn(key(), agentResponse.agentId(), new CashInRequest(c.msisdn(), amt(balance)));
         }
         return c;
     }
 
     protected AgentResponse agent() {
         int n = SEQ.incrementAndGet();
-        return onboarding.createAgent(new CreateAgentRequest("A" + n, "01800" + String.format("%06d", n), "Agent " + n));
+        return onboardingService.createAgent(new CreateAgentRequest("A" + n, "01800" + String.format("%06d", n), "Agent " + n));
     }
 
     protected void floatIn(AgentResponse agent, String amount) {
-        payments.floatIn(key(), new FloatInRequest(agent.agentId(), amt(amount)));
+        paymentService.floatIn(key(), new FloatInRequest(agent.agentId(), amt(amount)));
     }
 
     protected void cashOutRule(int feeBps, String fixedFee, int agentShareBps) {
-        onboarding.addCashOutFeeRule(new CreateCashOutFeeRuleRequest(LocalDate.of(2020, 1, 1), null, feeBps,
+        onboardingService.addCashOutFeeRule(new CreateCashOutFeeRuleRequest(LocalDate.of(2020, 1, 1), null, feeBps,
                 amt(fixedFee), agentShareBps));
     }
 
     protected MerchantResponse merchant(String cycle, int mdrBps, String fixedFee, int taxBps, int reserveBps,
                                         String minPayout) {
         int n = SEQ.incrementAndGet();
-        MerchantResponse m = onboarding.createMerchant(new CreateMerchantRequest("M" + n, "Merchant " + n, cycle,
+        MerchantResponse m = onboardingService.createMerchant(new CreateMerchantRequest("M" + n, "Merchant " + n, cycle,
                 "BANK01", "ACC" + n, amt(minPayout), reserveBps, 4));
-        onboarding.addFeeRule(m.merchantId(), new CreateFeeRuleRequest(LocalDate.of(2020, 1, 1), null, mdrBps,
+        onboardingService.addFeeRule(m.merchantId(), new CreateFeeRuleRequest(LocalDate.of(2020, 1, 1), null, mdrBps,
                 amt(fixedFee), taxBps));
         return m;
     }
 
     protected BigDecimal balance(long accountId) {
-        return accounts.findById(accountId).orElseThrow().balance();
+        return accountRepository.findById(accountId).orElseThrow().balance();
     }
 
     protected BigDecimal walletBalance(long customerId) {
-        return accounts.findWallet(customerId, "BDT").orElseThrow().balance();
+        return accountRepository.findWallet(customerId, "BDT").orElseThrow().balance();
     }
 
     protected BigDecimal pendingTotal(long merchantId) {
-        return accounts.pendingBuckets(merchantId, "BDT").stream().map(a -> a.balance())
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        return accountRepository.pendingBuckets(merchantId, "BDT").stream().map(a -> a.balance())
+                .reduce(ZERO, BigDecimal::add);
     }
 
     /**
@@ -167,6 +168,6 @@ public abstract class IntegrationTest {
                          WHERE a.balance <> (SELECT COALESCE(SUM(CASE direction WHEN 'C' THEN amount ELSE -amount END), 0)
                                                FROM ledger_entries l WHERE l.account_id = a.id)""")
                 .query(Long.class).single()).isZero();
-        assertThat(systemBalance(AccountType.FLOAT)).isLessThanOrEqualTo(BigDecimal.ZERO);
+        assertThat(systemBalance(FLOAT)).isLessThanOrEqualTo(ZERO);
     }
 }

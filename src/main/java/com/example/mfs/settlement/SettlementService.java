@@ -70,7 +70,7 @@ public class SettlementService {
     }
 
     public RunSummary run(LocalDate date) {
-        SettlementRun run = transactionTemplate.execute(s -> startOrResume(date));
+        SettlementRun run = transactionTemplate.execute(_ -> startOrResume(date));
         if ("COMPLETED".equals(run.status())) {
             log.info("Settlement {} already completed, nothing to do", date);
             return new RunSummary(run, Map.of(), Map.of(), List.of(), List.of());
@@ -80,7 +80,7 @@ public class SettlementService {
         //    carried HELD debt), plus merchants with recent settleable rows (catches sets that net
         //    to zero). Only a hint: the settler finds the exact rows under its locks, and a
         //    merchant that is not picked up keeps its rows for a later run.
-        List<Long> candidates = jdbc.sql("""
+        List<Long> merchantCandidates = jdbc.sql("""
                         SELECT merchant_id FROM accounts
                          WHERE account_type = 'MERCHANT_PENDING' AND bucket_no IS NOT NULL
                          GROUP BY merchant_id HAVING SUM(balance) <> 0
@@ -108,20 +108,20 @@ public class SettlementService {
         // 2. One transaction per merchant / agent, several at a time; a failure only affects that
         //    merchant / agent. Fee / tax / clearing accounts are bucketed by owner id, so workers
         //    rarely wait on each other.
-        Map<Result, Integer> outcomes = new EnumMap<>(Result.class);
+        Map<Result, Integer> merchantOutcomes = new EnumMap<>(Result.class);
         Map<Result, Integer> agentOutcomes = new EnumMap<>(Result.class);
         List<String> failures = new ArrayList<>();
         int merchantFailures;
         int parallelism = Math.max(1, props.settlement().parallelism());
         try (ExecutorService pool = Executors.newFixedThreadPool(parallelism,
                 Thread.ofPlatform().name("settle-" + date + "-", 0).factory())) {
-            List<Future<Result>> futures = candidates.stream()
+            List<Future<Result>> merchantFutures = merchantCandidates.stream()
                     .map(merchantId -> pool.submit(() -> merchantSettler.settle(run, merchantId).result()))
                     .toList();
             List<Future<Result>> agentFutures = agentCandidates.stream()
                     .map(agentId -> pool.submit(() -> agentSettler.settle(run, agentId).result()))
                     .toList();
-            merchantFailures = collect(date, "merchant", candidates, futures, outcomes, failures, pool);
+            merchantFailures = collect(date, "merchant", merchantCandidates, merchantFutures, merchantOutcomes, failures, pool);
             collect(date, "agent", agentCandidates, agentFutures, agentOutcomes, failures, pool);
         }
         int failedMerchants = merchantFailures;
@@ -159,8 +159,8 @@ public class SettlementService {
         }
         SettlementRun finished = findRun(date).orElseThrow();
         log.info("Settlement {} finished: status={} merchants={} agents={} failures={}", date, finished.status(),
-                outcomes, agentOutcomes, failures.size());
-        return new RunSummary(finished, outcomes, agentOutcomes, failures, checks);
+                merchantOutcomes, agentOutcomes, failures.size());
+        return new RunSummary(finished, merchantOutcomes, agentOutcomes, failures, checks);
     }
 
     /**

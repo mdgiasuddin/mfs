@@ -1,5 +1,7 @@
 package com.example.mfs.payout;
 
+import com.example.mfs.payout.data.BankResult;
+
 import java.math.BigDecimal;
 import java.util.UUID;
 
@@ -8,11 +10,6 @@ import java.util.UUID;
  * the same id twice must not move money twice (the id is sent as the bank-side reference).
  */
 public interface BankGateway {
-
-    enum Status {CONFIRMED, PENDING, REJECTED}
-
-    record BankResult(Status status, String bankReference, String error) {
-    }
 
     BankResult submit(UUID payoutId, String bankCode, String accountNo, BigDecimal amount);
 

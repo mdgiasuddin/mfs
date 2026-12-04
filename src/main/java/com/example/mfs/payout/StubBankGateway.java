@@ -1,6 +1,8 @@
 package com.example.mfs.payout;
 
 import com.example.mfs.config.MfsProperties;
+import com.example.mfs.payout.data.BankResult;
+import com.example.mfs.payout.data.Status;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -10,6 +12,10 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static com.example.mfs.payout.data.Status.CONFIRMED;
+import static com.example.mfs.payout.data.Status.PENDING;
+import static com.example.mfs.payout.data.Status.REJECTED;
+
 /**
  * In-memory bank used until a real integration exists. Mode is switchable for tests.
  */
@@ -18,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class StubBankGateway implements BankGateway {
 
     private final Map<UUID, BankResult> submitted = new ConcurrentHashMap<>();
+
     @Setter
     private volatile Status mode;
 
@@ -34,31 +41,31 @@ public class StubBankGateway implements BankGateway {
 
     @Override
     public BankResult submit(UUID payoutId, String bankCode, String accountNo, BigDecimal amount) {
-        BankResult r = switch (mode) {
-            case CONFIRMED -> new BankResult(Status.CONFIRMED, "STUB-" + payoutId, null);
-            case PENDING -> new BankResult(Status.PENDING, "STUB-" + payoutId, null);
-            case REJECTED -> new BankResult(Status.REJECTED, null, "Stub bank rejected the transfer");
+        BankResult result = switch (mode) {
+            case CONFIRMED -> new BankResult(CONFIRMED, "STUB-" + payoutId, null);
+            case PENDING -> new BankResult(PENDING, "STUB-" + payoutId, null);
+            case REJECTED -> new BankResult(REJECTED, null, "Stub bank rejected the transfer");
         };
         // A rejected transfer may be retried; accepted ones are de-duplicated by payout id.
         BankResult prior = submitted.get(payoutId);
-        if (prior != null && prior.status() != Status.REJECTED) {
+        if (prior != null && prior.status() != REJECTED) {
             return status(payoutId);
         }
-        submitted.put(payoutId, r);
-        log.info("Stub bank: payout {} {} {} -> {}", payoutId, bankCode, amount, r.status());
-        return r;
+        submitted.put(payoutId, result);
+        log.info("Stub bank: payout {} {} {} -> {}", payoutId, bankCode, amount, result.status());
+        return result;
     }
 
     @Override
     public BankResult status(UUID payoutId) {
-        BankResult r = submitted.get(payoutId);
-        if (r == null) {
-            return new BankResult(Status.REJECTED, null, "Unknown payout at bank");
+        BankResult result = submitted.get(payoutId);
+        if (result == null) {
+            return new BankResult(REJECTED, null, "Unknown payout at bank");
         }
-        if (r.status() == Status.PENDING && mode == Status.CONFIRMED) {
-            r = new BankResult(Status.CONFIRMED, r.bankReference(), null);
-            submitted.put(payoutId, r);
+        if (result.status() == PENDING && mode == CONFIRMED) {
+            result = new BankResult(CONFIRMED, result.bankReference(), null);
+            submitted.put(payoutId, result);
         }
-        return r;
+        return result;
     }
 }

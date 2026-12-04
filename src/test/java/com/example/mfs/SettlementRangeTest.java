@@ -7,7 +7,6 @@ import com.example.mfs.payment.data.P2mRequest;
 import com.example.mfs.payment.data.PaymentResponse;
 import com.example.mfs.settlement.SettlementService;
 import com.example.mfs.settlement.data.CheckResult;
-import com.example.mfs.settlement.data.Result;
 import com.example.mfs.settlement.data.RunSummary;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,8 +18,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
+import static com.example.mfs.settlement.data.Result.POSTED;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -30,14 +30,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class SettlementRangeTest extends IntegrationTest {
 
     @Autowired
-    SettlementService settlement;
+    SettlementService settlementService;
     @Autowired
-    TransactionTemplate tx;
+    TransactionTemplate transactionTemplate;
     @Autowired
-    UuidV7Generator ids;
+    UuidV7Generator uuidV7Generator;
 
     private PaymentResponse sale(CustomerResponse c, MerchantResponse m, String amount) {
-        return payments.p2m(key(), new P2mRequest(c.customerId(), m.merchantCode(), amt(amount)));
+        return paymentService.p2m(key(), new P2mRequest(c.customerId(), m.merchantCode(), amt(amount)));
     }
 
     private List<Map<String, Object>> ranges(long merchantId) {
@@ -56,20 +56,20 @@ class SettlementRangeTest extends IntegrationTest {
         sale(buyer, shop, "10.00");
 
         CountDownLatch inserted = new CountDownLatch(1);
-        CompletableFuture<Void> slowPayment = CompletableFuture.runAsync(() -> tx.executeWithoutResult(s -> {
+        CompletableFuture<Void> slowPayment = CompletableFuture.runAsync(() -> transactionTemplate.executeWithoutResult(s -> {
             sale(buyer, shop, "25.00");          // joins this transaction: row + ledger written, not committed
             inserted.countDown();
             sleep(Duration.ofMillis(1500));
         }));
-        assertThat(inserted.await(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(inserted.await(10, SECONDS)).isTrue();
 
         long started = System.nanoTime();
-        RunSummary run = settlement.run(today());   // cutoff is after the slow payment's id
+        RunSummary run = settlementService.run(today());   // cutoff is after the slow payment's id
         long waitedMs = Duration.ofNanos(System.nanoTime() - started).toMillis();
-        slowPayment.get(10, TimeUnit.SECONDS);
+        slowPayment.get(10, SECONDS);
 
         assertThat(waitedMs).isGreaterThan(800);   // the settler waited on the bucket lock
-        assertThat(run.outcomes()).containsEntry(Result.POSTED, 1);
+        assertThat(run.outcomes()).containsEntry(POSTED, 1);
         assertThat(run.checks()).allMatch(CheckResult::passed);
         assertThat(settlementRowGross(shop.merchantId())).isEqualByComparingTo("35.00");
         assertThat(pendingTotal(shop.merchantId())).isEqualByComparingTo("0");
@@ -86,10 +86,10 @@ class SettlementRangeTest extends IntegrationTest {
     void rowInsertedDuringSettlementGetsALargerSeq() throws Exception {
         CustomerResponse buyer = customer("100.00");
         MerchantResponse shop = merchant("T+0", 0, "0", 0, 0, "0");
-        long bucket = accounts.pendingBuckets(shop.merchantId(), "BDT").getFirst().id();
+        long bucket = accountRepository.pendingBuckets(shop.merchantId(), "BDT").getFirst().id();
 
         CompletableFuture<Long> insert = new CompletableFuture<>();
-        long seqWhileLocked = tx.execute(s -> {
+        long seqWhileLocked = transactionTemplate.execute(s -> {
             jdbc.sql("""
                     SELECT id FROM accounts WHERE merchant_id = :m AND account_type = 'MERCHANT_PENDING'
                        AND bucket_no IS NOT NULL ORDER BY id FOR UPDATE""").param("m", shop.merchantId()).query().listOfRows();
@@ -101,7 +101,7 @@ class SettlementRangeTest extends IntegrationTest {
                                                                  payee_account_id, merchant_id, amount)
                                        VALUES (:id, 'RAW', 'P2M', 'SUCCESS', :wallet, :bucket, :m, 1)
                                     RETURNING ledger_seq""")
-                            .param("id", ids.nextId()).param("wallet", buyer.walletAccountId())
+                            .param("id", uuidV7Generator.nextId()).param("wallet", buyer.walletAccountId())
                             .param("bucket", bucket).param("m", shop.merchantId())
                             .query(Long.class).single());
                 } catch (RuntimeException e) {
@@ -113,7 +113,7 @@ class SettlementRangeTest extends IntegrationTest {
             return seq;
         });
 
-        assertThat(insert.get(10, TimeUnit.SECONDS)).isGreaterThan(seqWhileLocked);
+        assertThat(insert.get(10, SECONDS)).isGreaterThan(seqWhileLocked);
     }
 
     @Test
@@ -122,9 +122,9 @@ class SettlementRangeTest extends IntegrationTest {
         MerchantResponse shop = merchant("T+0", 100, "0", 0, 0, "0");
         sale(buyer, shop, "100.00");
         sale(buyer, shop, "50.00");
-        settlement.run(today());
+        settlementService.run(today());
         sale(buyer, shop, "20.00");
-        settlement.run(today().plusDays(1));
+        settlementService.run(today().plusDays(1));
 
         // xmax = 0: no row was updated or row-locked after insert
         assertThat(jdbc.sql("SELECT COUNT(*) FROM transactions WHERE xmax <> 0").query(Long.class).single()).isZero();
@@ -143,7 +143,7 @@ class SettlementRangeTest extends IntegrationTest {
         CustomerResponse buyer = customer("1000.00");
         MerchantResponse shop = merchant("T+0", 0, "0", 0, 0, "1000000");
         sale(buyer, shop, "10.00");
-        settlement.run(today());
+        settlementService.run(today());
         long to = (Long) ranges(shop.merchantId()).getFirst().get("to_seq");
         long runId = jdbc.sql("SELECT id FROM settlement_runs").query(Long.class).single();
 
@@ -151,10 +151,10 @@ class SettlementRangeTest extends IntegrationTest {
                 INSERT INTO merchant_settlements (id, run_id, merchant_id, settlement_date, txn_count, gross_amount,
                             net_amount, from_seq, to_seq, cutoff_at, scan_from, status)
                 VALUES (:id, :run, :m, CURRENT_DATE + 10, 1, 1, 1, :from, :to, now(), now(), 'POSTED')""";
-        assertThatThrownBy(() -> jdbc.sql(insert).param("id", ids.nextId()).param("run", runId)
+        assertThatThrownBy(() -> jdbc.sql(insert).param("id", uuidV7Generator.nextId()).param("run", runId)
                 .param("m", shop.merchantId()).param("from", to + 5).param("to", to + 9).update())
                 .hasMessageContaining("must start at " + to);                 // gap
-        assertThatThrownBy(() -> jdbc.sql(insert).param("id", ids.nextId()).param("run", runId)
+        assertThatThrownBy(() -> jdbc.sql(insert).param("id", uuidV7Generator.nextId()).param("run", runId)
                 .param("m", shop.merchantId()).param("from", 0L).param("to", to + 9).update())
                 .hasMessageContaining("must start at " + to);                 // overlap (also EXCLUDE)
         assertThatThrownBy(() -> jdbc.sql("UPDATE merchant_settlements SET to_seq = to_seq + 1").update())
@@ -170,7 +170,7 @@ class SettlementRangeTest extends IntegrationTest {
                         INSERT INTO transactions (id, txn_ref, txn_type, status, payer_account_id, payee_account_id,
                                                   merchant_id, amount)
                         VALUES (:id, 'RAW', 'P2M', 'SUCCESS', :payer, :payee, :m, 1)""")
-                .param("id", ids.nextId()).param("payer", buyer.walletAccountId())
+                .param("id", uuidV7Generator.nextId()).param("payer", buyer.walletAccountId())
                 .param("payee", other.walletAccountId()).param("m", shop.merchantId()).update())
                 .hasMessageContaining("must use a pending bucket of merchant");
     }
@@ -182,12 +182,12 @@ class SettlementRangeTest extends IntegrationTest {
         MerchantResponse broken = merchant("T+0", 0, "0", 0, 0, "0");
         sale(buyer, good, "10.00");
         sale(buyer, broken, "20.00");
-        long bucket = accounts.pendingBuckets(broken.merchantId(), "BDT").getFirst().id();
+        long bucket = accountRepository.pendingBuckets(broken.merchantId(), "BDT").getFirst().id();
         jdbc.sql("UPDATE accounts SET balance = balance + 5 WHERE id = :id").param("id", bucket).update();
 
-        RunSummary run = settlement.run(today());
+        RunSummary run = settlementService.run(today());
 
-        assertThat(run.outcomes()).containsEntry(Result.POSTED, 1);
+        assertThat(run.outcomes()).containsEntry(POSTED, 1);
         assertThat(run.failures()).singleElement().asString().contains("pending buckets hold 25.00")
                 .contains("net to 20.00");
         assertThat(run.run().status()).isEqualTo("PARTIAL");

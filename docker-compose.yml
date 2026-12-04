@@ -1,0 +1,31 @@
+name: mfs
+services:
+  db:
+    image: postgres:18.6
+    container_name: postgres_mfs
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: pass_1234
+      POSTGRES_DB: mfs_db            # first database, created by the image itself
+    ports:
+      - "5435:5432"
+    volumes:
+      # Postgres 18+ keeps data under /var/lib/postgresql/<major>/docker, so mount the parent dir
+      - postgres_data:/var/lib/postgresql
+    configs:
+      # Runs once, only when the data directory is empty (first start)
+      - source: init_databases
+        target: /docker-entrypoint-initdb.d/01-create-databases.sql
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d mfs_db" ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+configs:
+  init_databases:
+    content: |
+      CREATE DATABASE mfs_test;
+
+volumes:
+  postgres_data:

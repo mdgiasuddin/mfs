@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 
+import static java.math.BigDecimal.ZERO;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class FeeCalculatorTest {
@@ -25,7 +26,7 @@ class FeeCalculatorTest {
     @Test
     void negativeNetHasNoReserve() {
         var b = FeeCalculator.compute(new BigDecimal("10.00"), 1, new BigDecimal("30.00"),
-                new FeeRule(1, 100, BigDecimal.ZERO, 0), 1000);
+                new FeeRule(1, 100, ZERO, 0), 1000);
         assertThat(b.reserve()).isEqualByComparingTo("0");
         assertThat(b.net()).isEqualByComparingTo("-20.10");
         assertThat(b.negative()).isTrue();
@@ -34,8 +35,8 @@ class FeeCalculatorTest {
     @Test
     void halfUpRounding() {
         // 0.333... -> 0.33 ; 0.335 -> 0.34
-        var b = FeeCalculator.compute(new BigDecimal("33.50"), 1, BigDecimal.ZERO,
-                new FeeRule(1, 100, BigDecimal.ZERO, 0), 0);
+        var b = FeeCalculator.compute(new BigDecimal("33.50"), 1, ZERO,
+                new FeeRule(1, 100, ZERO, 0), 0);
         assertThat(b.fee()).isEqualByComparingTo("0.34");
     }
 }

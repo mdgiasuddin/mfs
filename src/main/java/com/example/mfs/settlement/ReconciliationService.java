@@ -5,7 +5,6 @@ import com.example.mfs.settlement.data.CheckResult;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -14,6 +13,8 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+
+import static org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ;
 
 /**
  * Post-run checks, written to reconciliation_reports. All reads of a pass run in one
@@ -29,14 +30,14 @@ public class ReconciliationService {
     private final JdbcClient jdbc;
     private final TransactionTemplate snapshotTxTemplate;
     private final TransactionTemplate writeTxTemplate;
-    private final JsonMapper json;
+    private final JsonMapper jsonMapper;
 
-    public ReconciliationService(JdbcClient jdbc, PlatformTransactionManager transactionManager, JsonMapper json) {
+    public ReconciliationService(JdbcClient jdbc, PlatformTransactionManager transactionManager, JsonMapper jsonMapper) {
         this.jdbc = jdbc;
-        this.json = json;
+        this.jsonMapper = jsonMapper;
         this.snapshotTxTemplate = new TransactionTemplate(transactionManager);
         // One snapshot for all checks. Not read-only: check 9 advances ledger_checkpoints.
-        this.snapshotTxTemplate.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        this.snapshotTxTemplate.setIsolationLevel(ISOLATION_REPEATABLE_READ);
         this.writeTxTemplate = new TransactionTemplate(transactionManager);
     }
 
@@ -48,9 +49,9 @@ public class ReconciliationService {
 
     private List<CheckResult> runChecks(long runId) {
         List<CheckResult> out = new ArrayList<>();
-        String posted = "SELECT id FROM merchant_settlements WHERE run_id = :run AND status <> 'HELD'";
+        String merchantPosted = "SELECT id FROM merchant_settlements WHERE run_id = :run AND status <> 'HELD'";
         String agentPosted = "SELECT id FROM agent_settlements WHERE run_id = :run";
-        String allPosted = posted + " UNION ALL " + agentPosted;
+        String allPosted = merchantPosted + " UNION ALL " + agentPosted;
         // Cash-outs covered by the run's agent settlements.
         String settledCashOuts = """
                  FROM agent_settlements s
@@ -78,7 +79,7 @@ public class ReconciliationService {
                 SELECT COALESCE(SUM(CASE l.direction WHEN 'D' THEN l.amount ELSE -l.amount END), 0)
                   FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
                  WHERE l.source_type = 'SETTLEMENT' AND a.account_type = 'MERCHANT_PENDING'
-                   AND l.source_id IN (""" + posted + ")" + entriesOfRun, runId);
+                   AND l.source_id IN (""" + merchantPosted + ")" + entriesOfRun, runId);
         out.add(check("PENDING_DECREASE_EQ_SETTLED", settledNet, pendingDecrease, Map.of()));
 
         // 2. gross - refunds = net + fee + tax + reserve (also a table CHECK; cheap belt and braces).
@@ -94,7 +95,7 @@ public class ReconciliationService {
                         SELECT COALESCE(SUM(CASE l.direction WHEN 'C' THEN l.amount ELSE -l.amount END), 0)
                           FROM ledger_entries l JOIN accounts a ON a.id = l.account_id
                          WHERE l.source_type = 'SETTLEMENT' AND a.account_type = 'MERCHANT_AVAILABLE'
-                           AND l.source_id IN (""" + posted + ")" + entriesOfRun, runId),
+                           AND l.source_id IN (""" + merchantPosted + ")" + entriesOfRun, runId),
                 Map.of()));
 
         // 4. Settlement postings (merchant and agent) balance.
@@ -202,7 +203,7 @@ public class ReconciliationService {
                           FROM reconciliation_reports WHERE run_id = :run ORDER BY id""")
                 .param("run", runId)
                 .query((rs, i) -> new CheckResult(rs.getString(1), rs.getBigDecimal(2), rs.getBigDecimal(3),
-                        rs.getBoolean(4), rs.getString(5) == null ? Map.of() : json.readValue(rs.getString(5), Map.class)))
+                        rs.getBoolean(4), rs.getString(5) == null ? Map.of() : jsonMapper.readValue(rs.getString(5), Map.class)))
                 .list();
     }
 
@@ -219,7 +220,7 @@ public class ReconciliationService {
                         INSERT INTO reconciliation_reports (run_id, check_name, expected_amount, actual_amount, passed, details)
                         VALUES (:run, :name, :exp, :act, :ok, CAST(:det AS jsonb))""")
                 .param("run", runId).param("name", r.checkName()).param("exp", r.expected())
-                .param("act", r.actual()).param("ok", r.passed()).param("det", json.writeValueAsString(r.details()))
+                .param("act", r.actual()).param("ok", r.passed()).param("det", jsonMapper.writeValueAsString(r.details()))
                 .update();
     }
 }
