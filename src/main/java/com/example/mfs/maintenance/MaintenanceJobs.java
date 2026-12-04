@@ -2,6 +2,7 @@ package com.example.mfs.maintenance;
 
 import com.example.mfs.config.MfsProperties;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -22,6 +23,8 @@ public class MaintenanceJobs {
     private final JdbcClient jdbc;
     private final MfsProperties props;
 
+    private static final int BATCH = 10_000;
+
     public MaintenanceJobs(JdbcClient jdbc, MfsProperties props) {
         this.jdbc = jdbc;
         this.props = props;
@@ -32,11 +35,32 @@ public class MaintenanceJobs {
         ensurePartitions();
     }
 
+    @SchedulerLock(name = "ensure-partitions", lockAtMostFor = "PT30M", lockAtLeastFor = "PT20S")
     @Scheduled(cron = "${mfs.maintenance.cron}", zone = "${mfs.zone}")
     public void daily() {
         ensurePartitions();
-        int purged = jdbc.sql("DELETE FROM idempotency_keys WHERE expires_at < now()").update();
-        log.info("Purged {} expired idempotency keys", purged);
+    }
+
+    @SchedulerLock(name = "purge-expired-idempotency-keys", lockAtMostFor = "PT30M", lockAtLeastFor = "PT20S")
+    @Scheduled(cron = "${mfs.maintenance.purge-expired-idempotency-keys-cron}")
+    public void purgeExpiredIdempotencyKeys() throws InterruptedException {
+        int total = 0, n;
+        do {
+            n = jdbc.sql("""
+                            DELETE FROM idempotency_keys
+                            WHERE ctid IN (
+                                SELECT ctid FROM idempotency_keys
+                                WHERE expires_at < now()
+                                LIMIT :batch
+                                FOR UPDATE SKIP LOCKED)
+                            """)
+                    .param("batch", BATCH)
+                    .update();
+            total += n;
+            if (n > 0) Thread.sleep(100);   // let vacuum and replicas breathe
+        } while (n == BATCH);
+
+        log.info("Purged {} expired idempotency keys", total);
     }
 
     /**

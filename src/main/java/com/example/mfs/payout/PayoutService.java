@@ -103,7 +103,7 @@ public class PayoutService {
      * One worker pass: claim due payouts, call the bank, record results.
      */
     public ProcessSummary processDue() {
-        List<Claimed> claimed = transactionTemplate.execute(s -> claim());
+        List<Claimed> claimed = transactionTemplate.execute(_ -> claim());
         int confirmed = 0, pending = 0, failed = 0, cancelled = 0;
         for (Claimed c : claimed) {
             BankResult result;
