@@ -19,6 +19,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
 
+import static org.springframework.format.annotation.DateTimeFormat.ISO.DATE;
+
 @RestController
 @RequestMapping("/api/v1")
 public class SettlementController {
@@ -41,12 +43,12 @@ public class SettlementController {
      * Runs (or resumes) settlement for a date. Idempotent.
      */
     @PostMapping("/settlement/runs/{date}")
-    public RunSummary run(@PathVariable @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+    public RunSummary run(@PathVariable @DateTimeFormat(iso = DATE) LocalDate date) {
         return settlementService.run(date);
     }
 
     @GetMapping("/settlement/runs/{date}")
-    public RunView get(@PathVariable @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+    public RunView get(@PathVariable @DateTimeFormat(iso = DATE) LocalDate date) {
         SettlementRun run = settlementService.findRun(date)
                 .orElseThrow(() -> ApiException.notFound("RUN_NOT_FOUND", "No settlement run for " + date));
         return new RunView(run, reconciliationService.reports(run.id()));
@@ -54,7 +56,7 @@ public class SettlementController {
 
     @PostMapping("/settlement/runs/{date}/bank-statement")
     public CheckResult bankStatement(
-            @PathVariable @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+            @PathVariable @DateTimeFormat(iso = DATE) LocalDate date,
             @Valid @RequestBody BankStatement body) {
         return reconciliationService.reconcileBankStatement(date, body.total(), body.fileRef());
     }

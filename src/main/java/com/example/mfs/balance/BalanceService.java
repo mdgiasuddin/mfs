@@ -5,13 +5,17 @@ import com.example.mfs.balance.data.CustomerBalance;
 import com.example.mfs.balance.data.MerchantBalance;
 import com.example.mfs.common.ApiException;
 import com.example.mfs.config.MfsProperties;
-import com.example.mfs.ledger.data.AccountType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 
+import static com.example.mfs.ledger.data.AccountType.AGENT_FEE_PENDING;
+import static com.example.mfs.ledger.data.AccountType.AGENT_WALLET;
+import static com.example.mfs.ledger.data.AccountType.MERCHANT_AVAILABLE;
 import static com.example.mfs.ledger.data.AccountType.MERCHANT_PENDING;
+import static com.example.mfs.ledger.data.AccountType.MERCHANT_RESERVE;
+import static com.example.mfs.ledger.data.AccountType.WALLET;
 
 /**
  * Read-only balance lookups by owner. Each lookup is a single SQL statement, so all the
@@ -35,7 +39,7 @@ public class BalanceService {
                           FROM customers c
                           JOIN accounts a ON a.customer_id = c.id AND a.account_type = :t AND a.currency = :cur
                          WHERE c.id = :c""")
-                .param("c", customerId).param("t", AccountType.WALLET).param("cur", currency)
+                .param("c", customerId).param("t", WALLET).param("cur", currency)
                 .query((rs, i) -> new CustomerBalance(rs.getLong(1), rs.getString(2), rs.getLong(3),
                         rs.getString(4), rs.getBigDecimal(5), rs.getString(6)))
                 .optional()
@@ -55,8 +59,8 @@ public class BalanceService {
                          GROUP BY m.id, m.merchant_code""")
                 .param("m", merchantId).param("cur", currency)
                 .param("pending", MERCHANT_PENDING)
-                .param("available", AccountType.MERCHANT_AVAILABLE)
-                .param("reserve", AccountType.MERCHANT_RESERVE)
+                .param("available", MERCHANT_AVAILABLE)
+                .param("reserve", MERCHANT_RESERVE)
                 .query((rs, i) -> {
                     BigDecimal pending = rs.getBigDecimal(3);
                     BigDecimal available = rs.getBigDecimal(4);
@@ -89,8 +93,8 @@ public class BalanceService {
                           JOIN accounts p ON p.agent_id = ag.id AND p.account_type = :pending AND p.currency = :cur
                          WHERE ag.id = :a""")
                 .param("a", agentId).param("cur", currency)
-                .param("wallet", AccountType.AGENT_WALLET).param("pending", AccountType.AGENT_FEE_PENDING)
-                .query((rs, i) -> new AgentBalance(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getString(4),
+                .param("wallet", AGENT_WALLET).param("pending", AGENT_FEE_PENDING)
+                .query((rs, _) -> new AgentBalance(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getString(4),
                         rs.getBigDecimal(5), rs.getString(6), rs.getBigDecimal(7), rs.getBigDecimal(8)))
                 .optional()
                 .orElseThrow(() -> ApiException.notFound("AGENT_NOT_FOUND", "Unknown agent " + agentId));

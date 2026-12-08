@@ -53,8 +53,16 @@ public class PayoutService {
     private final UuidV7Generator uuidV7Generator;
     private final MfsProperties props;
 
-    public PayoutService(JdbcClient jdbc, TransactionTemplate transactionTemplate, AccountRepository accountRepository, LedgerService ledgerService,
-                         OutboxRepository outboxRepository, BankGateway bankGateway, UuidV7Generator uuidV7Generator, MfsProperties props) {
+    public PayoutService(
+            JdbcClient jdbc,
+            TransactionTemplate transactionTemplate,
+            AccountRepository accountRepository,
+            LedgerService ledgerService,
+            OutboxRepository outboxRepository,
+            BankGateway bankGateway,
+            UuidV7Generator uuidV7Generator,
+            MfsProperties props
+    ) {
         this.jdbc = jdbc;
         this.transactionTemplate = transactionTemplate;
         this.accountRepository = accountRepository;

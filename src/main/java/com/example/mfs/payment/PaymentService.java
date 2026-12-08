@@ -8,7 +8,6 @@ import com.example.mfs.config.MfsProperties;
 import com.example.mfs.ledger.AccountRepository;
 import com.example.mfs.ledger.LedgerService;
 import com.example.mfs.ledger.data.Account;
-import com.example.mfs.ledger.data.AccountType;
 import com.example.mfs.ledger.data.Leg;
 import com.example.mfs.onboarding.AgentRepository;
 import com.example.mfs.onboarding.MerchantRepository;
@@ -45,6 +44,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
+
+import static com.example.mfs.ledger.data.AccountType.AGENT_FEE_PENDING;
+import static com.example.mfs.ledger.data.AccountType.AGENT_WALLET;
+import static com.example.mfs.ledger.data.AccountType.FLOAT;
 
 /**
  * P2P, P2M, refund, agent float-in, cash-in and cash-out. Each request is one DB transaction:
@@ -165,8 +168,8 @@ public class PaymentService {
         String hash = Hashing.sha256Hex("FLOAT_IN|" + req.agentId() + "|" + amount);
         return execute(new Key("SYSTEM", 0, idemKey), hash, amount, _ -> {
             Agent agent = activeAgent(agentRepository.findById(req.agentId()));
-            Account wallet = accountRepository.agentAccount(agent.id(), AccountType.AGENT_WALLET, props.currency());
-            Account floatAcc = accountRepository.systemAccount(AccountType.FLOAT, props.currency());
+            Account wallet = accountRepository.agentAccount(agent.id(), AGENT_WALLET, props.currency());
+            Account floatAcc = accountRepository.systemAccount(FLOAT, props.currency());
             return Plan.agent("FLOAT_IN", floatAcc.id(), wallet.id(), agent.id(), "FLOAT_IN_COMPLETED");
         });
     }
@@ -180,7 +183,7 @@ public class PaymentService {
         String hash = Hashing.sha256Hex("CASH_IN|" + agentId + "|" + req.customerMsisdn() + "|" + amount);
         return execute(new Key("AGENT", agentId, idemKey), hash, amount, _ -> {
             Agent agent = activeAgent(agentRepository.findById(agentId));
-            Account agentWallet = accountRepository.agentAccount(agent.id(), AccountType.AGENT_WALLET, props.currency());
+            Account agentWallet = accountRepository.agentAccount(agent.id(), AGENT_WALLET, props.currency());
             long customerId = jdbc.sql("SELECT id FROM customers WHERE msisdn = :m")
                     .param("m", req.customerMsisdn()).query(Long.class).optional()
                     .orElseThrow(() -> ApiException.notFound("CUSTOMER_NOT_FOUND", "No customer with that MSISDN"));
@@ -202,8 +205,8 @@ public class PaymentService {
             Account payer = activeCustomerWallet(req.payerCustomerId());
             Agent agent = activeAgent(agentRepository.findByCode(req.agentCode()));
             String cur = props.currency();
-            Account agentWallet = accountRepository.agentAccount(agent.id(), AccountType.AGENT_WALLET, cur);
-            Account feePending = accountRepository.agentAccount(agent.id(), AccountType.AGENT_FEE_PENDING, cur);
+            Account agentWallet = accountRepository.agentAccount(agent.id(), AGENT_WALLET, cur);
+            Account feePending = accountRepository.agentAccount(agent.id(), AGENT_FEE_PENDING, cur);
             CashOutFeeRule rule = cashOutFeeRule(LocalDate.ofInstant(UuidV7Generator.timestamp(txnId), props.zone()));
             BigDecimal fee = Money.bps(amount, rule.feeBps()).add(rule.fixedFee());
             BigDecimal commission = Money.bps(fee, rule.agentShareBps());

@@ -46,7 +46,7 @@ public class TransactionRepository {
     }
 
     /**
-     * Locks the original row; serialises concurrent refunds against the same sale.
+     * Locks the original row; serializes concurrent refunds against the same sale.
      * The id is the partition key, so this reads one partition.
      */
     public Optional<TxnRow> lockById(UUID id) {

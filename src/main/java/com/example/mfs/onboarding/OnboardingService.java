@@ -4,7 +4,6 @@ import com.example.mfs.common.ApiException;
 import com.example.mfs.common.Money;
 import com.example.mfs.config.MfsProperties;
 import com.example.mfs.ledger.AccountRepository;
-import com.example.mfs.ledger.data.AccountType;
 import com.example.mfs.onboarding.data.AgentResponse;
 import com.example.mfs.onboarding.data.CreateAgentRequest;
 import com.example.mfs.onboarding.data.CreateCashOutFeeRuleRequest;
@@ -21,6 +20,13 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.Objects;
+
+import static com.example.mfs.ledger.data.AccountType.AGENT_FEE_PENDING;
+import static com.example.mfs.ledger.data.AccountType.AGENT_WALLET;
+import static com.example.mfs.ledger.data.AccountType.MERCHANT_AVAILABLE;
+import static com.example.mfs.ledger.data.AccountType.MERCHANT_PENDING;
+import static com.example.mfs.ledger.data.AccountType.MERCHANT_RESERVE;
+import static com.example.mfs.ledger.data.AccountType.WALLET;
 
 @Service
 public class OnboardingService {
@@ -50,7 +56,7 @@ public class OnboardingService {
         } catch (DataIntegrityViolationException e) {
             throw ApiException.conflict("CUSTOMER_EXISTS", "MSISDN already registered");
         }
-        long wallet = accounts.insert("CUSTOMER", customerId, null, AccountType.WALLET, null, null, currency, false);
+        long wallet = accounts.insert("CUSTOMER", customerId, null, WALLET, null, null, currency, false);
         return new CustomerResponse(customerId, req.msisdn(), wallet);
     }
 
@@ -74,14 +80,14 @@ public class OnboardingService {
             throw ApiException.conflict("MERCHANT_EXISTS", "Merchant code already registered");
         }
         // Header row groups the buckets and is never posted to.
-        long header = accounts.insert("MERCHANT", null, merchantId, AccountType.MERCHANT_PENDING, null, null, currency, false);
+        long header = accounts.insert("MERCHANT", null, merchantId, MERCHANT_PENDING, null, null, currency, false);
         for (int b = 0; b < buckets; b++) {
             // Buckets may go negative: a refund after settlement debits pending, and the
             // merchant-level net (sum of buckets) is what settlement nets and HOLDs on.
-            accounts.insert("MERCHANT", null, merchantId, AccountType.MERCHANT_PENDING, header, b, currency, true);
+            accounts.insert("MERCHANT", null, merchantId, MERCHANT_PENDING, header, b, currency, true);
         }
-        long available = accounts.insert("MERCHANT", null, merchantId, AccountType.MERCHANT_AVAILABLE, null, null, currency, false);
-        long reserve = accounts.insert("MERCHANT", null, merchantId, AccountType.MERCHANT_RESERVE, null, null, currency, false);
+        long available = accounts.insert("MERCHANT", null, merchantId, MERCHANT_AVAILABLE, null, null, currency, false);
+        long reserve = accounts.insert("MERCHANT", null, merchantId, MERCHANT_RESERVE, null, null, currency, false);
         return new MerchantResponse(merchantId, req.merchantCode(), header, buckets, available, reserve);
     }
 
@@ -100,8 +106,8 @@ public class OnboardingService {
         } catch (DataIntegrityViolationException e) {
             throw ApiException.conflict("AGENT_EXISTS", "Agent code or MSISDN already registered");
         }
-        long wallet = accounts.insertAgentAccount(agentId, AccountType.AGENT_WALLET, currency);
-        long feePending = accounts.insertAgentAccount(agentId, AccountType.AGENT_FEE_PENDING, currency);
+        long wallet = accounts.insertAgentAccount(agentId, AGENT_WALLET, currency);
+        long feePending = accounts.insertAgentAccount(agentId, AGENT_FEE_PENDING, currency);
         return new AgentResponse(agentId, req.agentCode(), wallet, feePending);
     }
 
